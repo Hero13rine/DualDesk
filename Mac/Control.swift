@@ -9,6 +9,7 @@ import SwiftUI
   @Published var busy = false
   @Published var sending = false
   @Published var windows = "正在检查 Windows…"
+  @Published var peerVersion = "待连接"
   @Published var message = ""
   @Published var auto = UserDefaults.standard.bool(forKey: "automatic") {
     didSet {
@@ -111,8 +112,12 @@ import SwiftUI
     waking()
   }
   @objc func sleeping() {
-    Player.shared.disconnect()
     suspended = true
+    queued = nil
+    afterWide = nil
+    finishingWide = false
+    if Player.shared.presented { Player.shared.panel.close() }
+    else { Player.shared.disconnect() }
     pending?.cancel()
   }
   @objc func waking() {
@@ -171,7 +176,8 @@ import SwiftUI
       send("Status")
     }
   }
-  func send(_ action: String, manual: Bool = false) {
+  func send(_ action: String, manual: Bool = false, request: Hub.Mode? = nil) {
+    guard !suspended, !locked || action == "Status" else { return }
     guard action != "Dell" || target != nil || parked != nil else { return }
     if action != "Status" && (Player.shared.inWideSession || Player.shared.closing) {
       guard manual, !locked else { return }
@@ -186,7 +192,6 @@ import SwiftUI
       if manual && (!switching || action == "Dell") { queued = action }
       return
     }
-    guard !locked || action == "Status" else { return }
     switching = action != "Status"
     let id = target ?? parked
     let internalID = displays.first(where: { CGDisplayIsBuiltin($0.id) != 0 })?.id
@@ -199,9 +204,23 @@ import SwiftUI
     if action != "Status" { windows = "正在切换并核实布局…" }
     Task {
       let outcome = await Task.detached {
-        DeskSwitch.perform(action, id: id, internalID: internalID)
+        let outcome = DeskSwitch.perform(action, id: id, internalID: internalID)
+        if let request {
+          let expected = action == "Dell" ? "Dell" : "Dual"
+          let state = try? Hub.shared.exchange("Status")
+          let layout = DeskTopology(Hub.shared.details)
+          let matched = action == "Dell" ? (layout != nil && layout?.secondary == nil && OutputLease.shared.parked == nil)
+            : (layout?.physicalReady == true && OutputLease.shared.parked != nil)
+          request.confirm(outcome.note.isEmpty && state == expected && matched && outcome.state == Bridge.describe(expected))
+        }
+        return outcome
       }.value
       let result = outcome.state
+      if action == "Status" {
+        peerVersion = !result.hasPrefix("Windows 已连接") ? "待连接" :
+          (Hub.shared.details.hasPrefix("fast-hd-v100-") ? "1.0.0" : "旧版或未知")
+      }
+      var accepted: Hub.Mode?
       wideReady =
         Hub.shared.supportsWide && !Hub.shared.details.isEmpty && result == Bridge.describe("Dell")
       let capability = Bridge.local.appendingPathComponent("capability.txt")
@@ -214,7 +233,7 @@ import SwiftUI
       if parked != nil && OutputLease.shared.parked == nil { refresh() }
       if action == "Status" {
         let remote = Hub.shared.takeMode()
-        if parked != nil && result == Bridge.describe("Dell") {
+        if parked != nil && result == Bridge.describe("Dell") && remote == nil {
           queued = "Dell"
         } else if let remote, queued == nil, !locked, !suspended, !Player.shared.presented,
           !Player.shared.closing, !finishingWide, target != nil || parked != nil,
@@ -222,7 +241,10 @@ import SwiftUI
           session["CGSSessionScreenIsLocked"] as? Bool != true,
           session["kCGSSessionOnConsoleKey"] as? Bool == true
         {
-          queued = remote
+          queued = remote.action
+          accepted = remote
+        } else if let remote {
+          Task.detached { remote.confirm(false) }
         }
       }
       if switching {
@@ -242,7 +264,7 @@ import SwiftUI
       sending = false
       if let next = queued {
         queued = nil
-        send(next, manual: true)
+        send(next, manual: true, request: accepted)
         return
       }
       if ((verifyFast && Hub.shared.details.hasPrefix("fast-hd-")) || verifyWide

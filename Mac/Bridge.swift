@@ -45,9 +45,9 @@ enum Bridge {
     case "Wide": return "Windows 已连接 · Dell + 画中画横屏"
     case "Dell": return "Windows 已连接 · 仅 Dell 竖屏"
     case "Dual": return "Windows 已连接 · Dell 主屏 + HKC"
-    case "Missing": return "Windows 缺少 Switch.ps1"
+    case "Missing": return "请先在 Windows 设置中启用双屏，HKC 放在 Dell 左侧"
     case "Blocked": return "Windows 已连接 · 布局异常，已暂停切换"
-    case "Failed": return "脚本失败，请检查 Windows 窗口"
+    case "Failed": return "布局校验或切换失败，请检查 Windows 屏幕设置"
     default: return "未能确认 Windows 布局"
     }
   }
@@ -65,8 +65,16 @@ final class Hub: @unchecked Sendable {
   static let shared = Hub()
   enum Failure: Error { case offline, network, identity }
   private let lock = NSLock()
-  private var requested: String?
-  func takeMode() -> String? {
+  struct Mode {
+    let action: String
+    let receipt: String?
+    func confirm(_ success: Bool) {
+      guard let receipt else { return }
+      _ = try? Hub.shared.exchange((success ? "OK1:" : "NO1:") + receipt)
+    }
+  }
+  private var requested: Mode?
+  func takeMode() -> Mode? {
     lock.withLock {
       defer { requested = nil }
       return requested
@@ -177,7 +185,7 @@ final class Hub: @unchecked Sendable {
       if paired && fields.count == 4 && ["DellWide2", "Dual"].contains(fields[0])
         && ["Dell", "Restore"].contains(fields[3])
       {
-        requested = fields[3]
+        requested = Mode(action: fields[3], receipt: fields[1].hasPrefix("fast-hd-v100-") ? String(id) : nil)
       }
       diagnostics = (3...4).contains(fields.count) ? fields[1] + " " + fields[2] : ""
       let single = ["DellWide", "DellWide2"].contains(fields[0])

@@ -1,11 +1,10 @@
-# Windows 代理 · 0.6.1
+# Windows 代理 · 1.0.0
 
-启动 DualDesk-0.6.1.exe，普通用户即可，目标为这台 GTX 1060 台式机。程序驻留系统托盘，右键可切换登录启动、使用 Dell、恢复 Windows 双屏或退出。先取消登录启动后可删除 EXE，保留原脚本。旧控制台版在同一设备上仍可通信，升级时先关闭旧窗口。
+启动 DualDesk-1.0.0.exe，普通用户即可，目标为这台 GTX 1060 台式机。程序驻留系统托盘，右键可切换登录启动、使用 Dell、恢复 Windows 双屏或退出。先取消登录启动后可删除 EXE，保留原脚本。旧控制台版在同一设备上仍可通信，升级时先关闭旧窗口。
 
-1. 核实 %LOCALAPPDATA%\HKCDisplaySwitch\Switch.ps1。当前按位置参数传递 Check、Dell、TestRestore、Restore，使用系统 Windows PowerShell，沿用本机执行策略。先核对参数定义、退出码、校验副作用、原恢复布局。若脚本需命名参数，请改 Program.cs 的固定调用并重建，避免更改原件。
-2. Screens.cs 使用 EnumDisplayDevicesW 和 EnumDisplaySettingsW，要求主屏 DEL40F4 为竖屏，扩展屏只能是横向 HKC2773。若出现 Blocked，先核实驱动枚举和主屏方向，不能放宽为任意显示器。双屏精确位置仍由已有脚本负责。
-3. 联调先看只读状态，确保内屏和 Dell 能操作。再保留 Mac 信号测试 Restore、观察 HKC OSD、记录 0x60 和活动路径。用 Dell 返回，复查 Deskflow。若不自动切源用显示器实体菜单。失败不自动重试。
-4. 画中画实测竖屏方向、坐标、断开与重连。0.5 点击接管，移出释放，测试目标窗口焦点、拖动、中文输入、断网松键及 Windows 托盘禁用。保持现有 Deskflow 设置。
+1. Layout.cs 按硬件标识读取活动路径，校验后调用 SetDisplayConfig。首次请按安装说明建立双屏，升级兼容读取 HKCDisplaySwitch 的 dual.paths 和 dual.modes。无需 Switch.ps1。保存位置为 %LOCALAPPDATA%\DualDesk\dual.bin，不跨机器复制。校验失败时，使用系统设置重新建立双屏，重新点击「Mac 主工作」。
+2. Screens.cs 在桌面坐标下要求 Dell 为 1080×1920 竖向主屏，HKC 为 2560×1440 横向扩展屏，原点为 (-2560,0)。底层 Dell 模式可能保留旋转前的 1920×1080。画中画关闭时不写入临时坐标。
+3. 1.0 的签名状态带 fast-hd-v100-。Windows 面板请求使用本次 Status 的 UUID 关联签名确认，20 秒超时不自动重试。预览、锁屏、切换进行中不能保证接收请求。失联后优先看实际屏幕状态并使用本机回退。
 
 构建不再嵌入配对信息。首启前从 Mac 导出 DualDesk.pair，核对指纹后保存到 %LOCALAPPDATA%\DualDesk\controller.pair。需要更换主控时先退出程序，备份并移走旧的 controller.pair，再手动导入新的配对文件。首连在可信局域网完成。见 [安装说明](../README.md)。
 

@@ -13,6 +13,7 @@ sealed class Wide : IDisposable {
     byte[] paths=[],modes=[];
     bool moved,owns;
     static readonly string Marker=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"DualDesk","wide.pending");
+    public static bool Pending=>File.Exists(Marker);
     public static volatile bool Running;
     public static volatile string Stage="idle";
     Screens.Display? original;
@@ -21,7 +22,7 @@ sealed class Wide : IDisposable {
         string bounds="-";
         if(Screens.Read(out var dell,out var hkc)==state && dell!=null)
             bounds=Describe(dell.Bounds)+(hkc==null?"":"/"+Describe(hkc.Bounds));
-        return (state=="Dell"?"DellWide2":state)+"~fast-hd-"+Stage+"~"+bounds;
+        return (state=="Dell"?"DellWide2":state)+"~fast-hd-v100-"+Stage+"~"+bounds;
     }
     public static void Recover() {
         if(!File.Exists(Marker)) return;

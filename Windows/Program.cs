@@ -6,15 +6,15 @@ using System.Text;
 static class Agent {
 
     static readonly string Local=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"DualDesk");
-    static readonly string Script=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"HKCDisplaySwitch","Switch.ps1");
     static readonly ECDsa Controller=ECDsa.Create();
     static long Now => DateTimeOffset.UtcNow.ToUnixTimeSeconds();
 
     static bool IsPreview(string action) => Preview.IsHD(action) || action.StartsWith("LivePip:",StringComparison.Ordinal) || action.StartsWith("LiveAux:",StringComparison.Ordinal) || action.StartsWith("Preview:",StringComparison.Ordinal) || action.StartsWith("WidePip:",StringComparison.Ordinal);
+    static bool Ack(string action) => action.Length==40 && action[..4] is "OK1:" or "NO1:" && Guid.TryParseExact(action[4..],"D",out _);
     public static string? Validate(string text,long now) {
         var p=text.Split('|');
         if(p.Length!=4 || !long.TryParse(p[0],out var t) || t<now-12 || t>now+5 ||
-           !Guid.TryParseExact(p[1],"D",out _) || !IsPreview(p[2]) && p[2] is not ("Status" or "Dell" or "Restore" or "Check" or "TestRestore")) return null;
+           !Guid.TryParseExact(p[1],"D",out _) || !IsPreview(p[2]) && !Ack(p[2]) && p[2] is not ("Status" or "Dell" or "Restore" or "Check" or "TestRestore")) return null;
         try {
             return Controller.VerifyData(Encoding.UTF8.GetBytes(string.Join('|',p[..3])),Convert.FromBase64String(p[3]),HashAlgorithmName.SHA256)
                 ? p[2] : null;
@@ -26,40 +26,23 @@ static class Agent {
             return true;
         } catch(IOException) {return false;}
     }
-    static bool Run(string action) {
-        var start = new ProcessStartInfo(Path.Combine(Environment.SystemDirectory,@"WindowsPowerShell\v1.0\powershell.exe")) {
-            UseShellExecute=false,CreateNoWindow=true,WorkingDirectory=Path.GetDirectoryName(Script)!
-        };
-        foreach(var arg in new[]{"-NoProfile","-NonInteractive","-File",Script,action}) start.ArgumentList.Add(arg);
-        using var p=Process.Start(start)!;
-        if(!p.WaitForExit(9000)) {p.Kill(true); return false;}
-        return p.ExitCode==0;
-    }
-
+    #if WINDOWS
     public static string Execute(string action) {
         string before=Screens.State();
-        if(action=="Status") return before;
-        if(before=="Blocked") return before;
-        if(!File.Exists(Script)) return "Missing";
-        if(action is "Check" or "TestRestore") return Run(action) ? "Validated" : "Failed";
-        var goal=action=="Dell" ? "Dell" : "Dual";
-        if(before==goal) return before;
-        if(!Run(action=="Dell" ? "Check" : "TestRestore") || Screens.State()!=before || !Run(action)) return "Failed";
-        for(int n=0;n<16;n++) {
-            Thread.Sleep(250);
-            if(Screens.State()==goal) return goal;
-        }
-        return "Unknown";
+        if(action=="Status" || before=="Blocked") return before;
+        if(action is not ("Check" or "Dell" or "TestRestore" or "Restore")) return "Blocked";
+        return Layout.Execute(action,before);
     }
+    #endif
     static void Check(bool pass) {if(!pass) throw new Exception("Test failed");}
     #if WINDOWS
     static string Describe(string state) => state switch {
         "Dell" or "DellWide" or "DellWide2"=>"仅 Dell",
         "Wide"=>"横屏画中画",
         "Dual"=>"Windows 双屏",
-        "Missing"=>"缺少 Switch.ps1",
+        "Missing"=>"请先在系统设置中启用双屏",
         "Blocked"=>"需检查显示器布局",
-        "Failed"=>"脚本执行失败",
+        "Failed"=>"布局校验或切换失败",
         "Validated"=>"配置校验通过",
         _=>"状态待确认"
     };
@@ -153,19 +136,26 @@ static class Agent {
             #if !WINDOWS
             if(action.StartsWith("LivePip:")) hdFixture=true;
             #endif
-            if(IsPreview(action)) result=Preview.Start(action);
+            if(Ack(action)) {
+                #if WINDOWS
+                Tray.Outcome(action[4..],action.StartsWith("OK1:"));
+                #endif
+                result="Received";
+            }
+            else if(IsPreview(action)) result=Preview.Start(action);
             else {
                 #if WINDOWS
                 result=Wide.Running && action!="Status" ? "Wide" : Execute(action);
                 if(action=="Status") {
                     result=Wide.Status(result);
                     if(Wide.Running) result="Wide"+result[result.IndexOf('~')..];
-                    if(!Wide.Running && Tray.TakeMode() is string mode) result+="~"+mode;
+                    if(!Wide.Running && Tray.TakeMode(id) is string mode) result+="~"+mode;
                 }
                 #else
                 result=action=="Restore" ? "Dual" : action=="Status" ? (hdFixture?"DellWide2~fast-hd-idle~1080x1920@0,0":"DellWide2~fast-idle~1080x1920@0,0"):"Dell";
                 if(action=="Status") {
                     statusCount++;
+                    if(statusCount==4) result=result.Replace("fast-idle","fast-hd-v100-idle");
                     result+=statusCount switch {1=>"~Restore",2=>"~Dell",3=>"~Bad",4=>"~Restore",_=>""};
                 }
                 #endif
@@ -173,7 +163,7 @@ static class Agent {
             if(action is "Dell" or "Restore") Console.WriteLine($"{DateTime.Now:T}  {result}");
             #if WINDOWS
             Tray.Authenticated();
-            if(!IsPreview(action)) Tray.Status("已认证 · "+Describe(result.Split('~')[0]));
+            if(!IsPreview(action) && !Ack(action)) Tray.Status("已认证 · "+Describe(result.Split('~')[0]));
             #endif
             string body=id+"|"+result;
             string sig=Convert.ToBase64String(signer.SignData(Encoding.UTF8.GetBytes(body),HashAlgorithmName.SHA256));

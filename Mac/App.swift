@@ -22,7 +22,8 @@ struct Status: View {
         .buttonStyle(.plain).help("刷新两台电脑")
       }
       if model.expanded {
-        Text("DualDesk 0.6.1 · 指纹 " + Setup.fingerprint).font(.caption).textSelection(.enabled)
+        Text("DualDesk 1.0.0 · 指纹 " + Setup.fingerprint).font(.caption).textSelection(.enabled)
+        Text("Windows 代理 · " + model.peerVersion).font(.caption)
         Button("导出 Windows 配对文件…") { Setup.export(model) }
         HStack {
           Button("测试横屏并恢复") { model.checkWide() }.disabled(

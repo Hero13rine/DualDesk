@@ -47,7 +47,7 @@ sealed class Dashboard:Form {
         AutoScaleDimensions=new SizeF(96,96);AutoScaleMode=AutoScaleMode.Dpi;
         Font=new Font("Microsoft YaHei UI",10f);
         ForeColor=Ink;BackColor=Color.FromArgb(245,248,252);
-        Text="DualDesk   ·   0.6.1";Icon=Logo();
+        Text="DualDesk   ·   1.0.0";Icon=Logo();
         ClientSize=new Size(496,524);
         FormBorderStyle=FormBorderStyle.FixedSingle;MaximizeBox=false;
         StartPosition=FormStartPosition.CenterScreen;
@@ -78,16 +78,14 @@ sealed class Dashboard:Form {
         connection.ForeColor=online?Green:Muted;
         var state=Screens.Read(out var dell,out var hkc);
         bool busy=Tray.Busy,valid=state is "Dell" or "Dual";
-        bool script=File.Exists(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"HKCDisplaySwitch","Switch.ps1"));
         layout.Text=Wide.Running?"横屏画中画":state switch{"Dell"=>"Windows 仅使用 Dell","Dual"=>"Windows 双屏",_=>"请检查屏幕布局"};
         details.Text=valid && dell!=null ? $"Dell  {dell.Bounds.Width} × {dell.Bounds.Height}"+(hkc==null?"":$"     ·     HKC  {hkc.Bounds.Width} × {hkc.Bounds.Height}"):"需要 Dell 竖屏为主屏，HKC 为可选横屏。";
         hint.Text=Preview.Active?"正在使用画中画，请先关闭画中画再切换。":
-            !script?"未找到 HKCDisplaySwitch 下的 Switch.ps1，屏幕切换已停用。":
             Tray.Note!=""?Tray.Note:busy?"正在切换，请稍候…":
             online?"由 Mac 同步切换输入源和桌面。请保持 Mac 内屏打开。":"Mac 离线时可用下方本机回退，按显示器按键选择输入源。";
-        mac.Enabled=dual.Enabled=online && !busy && script && valid;
-        single.Enabled=!busy && script && state=="Dual";
-        restore.Enabled=!busy && script && state=="Dell";
+        mac.Enabled=dual.Enabled=online && !busy && valid;
+        single.Enabled=!busy && state=="Dual";
+        restore.Enabled=!busy && state=="Dell";
         input.Checked=Live.InputAllowed;login.Checked=Tray.Login;
     }
 }

@@ -10,7 +10,7 @@ static class Tray {
     static string? local;
     static int busy;
     static readonly object gate=new();
-    static string? requested;
+    static string? requested,receipt;
     static long expiry;
     static string feedback="";
     static long until;
@@ -20,14 +20,20 @@ static class Tray {
     public static bool Online => Interlocked.Read(ref lastContact)>0 && Environment.TickCount64-Interlocked.Read(ref lastContact)<12500;
     public static bool Busy => Volatile.Read(ref busy)!=0 || Preview.Active || Waiting;
     public static bool Waiting {get {lock(gate) return Environment.TickCount64<expiry;}}
-    public static string Note {get {lock(gate) return Environment.TickCount64<until ? feedback:"";}}
+    public static string Note {get {lock(gate) {
+        if(!Waiting && (receipt!=null || requested!=null)) {
+            receipt=requested=null;
+            NoteFor("请求超时，请核对 Mac 状态和两端版本。");
+        }
+        return Environment.TickCount64<until ? feedback:"";
+    }}}
     static void NoteFor(string message,int ms=7000) {
         lock(gate) {feedback=message;until=Environment.TickCount64+ms;}
     }
     public static void Authenticated()=>Interlocked.Exchange(ref lastContact,Environment.TickCount64);
     public static void Disconnected(){
         Interlocked.Exchange(ref lastContact,0);
-        lock(gate){requested=null;expiry=0;}
+        lock(gate){requested=receipt=null;expiry=0;}
     }
     public static void Status(string value)=>Interlocked.Exchange(ref status,value);
     public static string? Dequeue()=>Interlocked.Exchange(ref local,null);
@@ -42,18 +48,25 @@ static class Tray {
     public static void Request(string mode) {
         if(!Online || Busy || mode is not ("Dell" or "Restore"))return;
         lock(gate){
-            requested=mode;
+            receipt=null;requested=mode;
             expiry=Environment.TickCount64+9000;
             NoteFor("等待 Mac 接收切换请求…",9000);
         }
     }
-    public static string? TakeMode() {
+    public static void Outcome(string id,bool ok) {
+        lock(gate) {
+            if(id!=receipt || !Waiting)return;
+            receipt=null;expiry=0;
+            NoteFor(ok?"Mac 已确认切换完成。":"Mac 未确认切换，请检查输入源与屏幕布局。");
+        }
+    }
+    public static string? TakeMode(string id) {
         lock(gate) {
             var action=requested;
             requested=null;
             if(action==null || !Waiting || !Online || Preview.Active) return null;
-            expiry=Environment.TickCount64+4000;
-            NoteFor("请求已发送，请以屏幕实际状态为准。",5000);
+            receipt=id;expiry=Environment.TickCount64+20000;
+            NoteFor("请求已发送，等待 Mac 确认…",20000);
             return action;
         }
     }

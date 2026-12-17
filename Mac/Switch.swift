@@ -13,19 +13,26 @@ enum DeskSwitch {
     guard isHKC(id), transport() == DeskProfile.transportName,
       [DeskProfile.macInput, DeskProfile.windowsInput].contains(desired)
     else { return false }
-    let current = DDC.call(id, ["get", "input"])
-    if current == String(desired) { return true }
-    guard current == String(DeskProfile.macInput) || current == String(DeskProfile.windowsInput),
-      DDC.call(id, ["max", "input"]) == String(DeskProfile.windowsInput)
-    else {
-      return false
-    }
-    _ = DDC.call(id, ["set", "input", String(desired)])
-    for _ in 0..<4 {
-      Thread.sleep(forTimeInterval: 0.5)
-      if DDC.call(id, ["get", "input"]) == String(desired) { return true }
-    }
-    return false
+    // Link training can temporarily suppress DDC replies. Never write on an unknown input.
+    let deadline = ProcessInfo.processInfo.systemUptime + 6
+    var writes = 0
+    var nextWrite = 0.0
+    repeat {
+      guard isHKC(id), transport() == DeskProfile.transportName else { return false }
+      let current = DDC.call(id, ["get", "input"])
+      if current == String(desired) { return true }
+      let now = ProcessInfo.processInfo.systemUptime
+      if writes < 2, now >= nextWrite, now < deadline,
+        current == String(DeskProfile.macInput) || current == String(DeskProfile.windowsInput),
+        DDC.call(id, ["max", "input"]) == String(DeskProfile.windowsInput)
+      {
+        _ = DDC.call(id, ["set", "input", String(desired)])
+        writes += 1
+        nextWrite = ProcessInfo.processInfo.systemUptime + 2.5
+      }
+      Thread.sleep(forTimeInterval: 0.45)
+    } while ProcessInfo.processInfo.systemUptime < deadline
+    return DDC.call(id, ["get", "input"]) == String(desired)
   }
   static func perform(_ action: String, id: UInt32?, internalID: UInt32?) -> Result {
     if action == "Status" { return Result(Bridge.ask(action)) }
@@ -53,6 +60,7 @@ enum DeskSwitch {
       guard before == "Dell" || before == "Dual" else { return Result(Bridge.describe(before)) }
       let result = try Hub.shared.exchange("Restore")
       guard result == "Dual" else { return Result(Bridge.describe(result), "未确认双屏，保留 Mac 输入源") }
+      if before == "Dell" { Thread.sleep(forTimeInterval: 0.8) }
       if CGDisplayIsActive(internalID) != 0 && select(id, DeskProfile.windowsInput) {
         let parked = OutputLease.shared.pause(id, internalID: internalID)
         if parked { return Result(Bridge.describe(result)) }

@@ -101,8 +101,18 @@
         panel.resignKey()
         try? await Task.sleep(for: .milliseconds(250))
         guard !player.captured else { exit(8) }
-        player.toggle()
+        let monitor = Monitor()
+        monitor.sleeping()
+        monitor.send("Restore", manual: true)
+        guard !player.presented && !monitor.sending && !monitor.switching else { exit(16) }
+        monitor.lockSession()
+        monitor.waking()
+        monitor.send("Restore", manual: true)
+        guard !monitor.sending && !monitor.switching else { exit(17) }
+        monitor.unlockSession()
         try? await Task.sleep(for: .milliseconds(400))
+        guard !monitor.switching && !player.presented else { exit(18) }
+        print("PASS sleep closes preview, locked wake rejects switching, unlock has no replay")
         guard FileManager.default.fileExists(atPath: "build/test/canvas.ok") else { exit(9) }
         print(
           "PASS AppKit drag, Chinese, supplementary Unicode, key, return, Esc, boundary and focus releases"

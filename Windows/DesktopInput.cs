@@ -49,18 +49,18 @@ sealed class DesktopInput(Rectangle screen) : IDisposable {
         IntPtr monitor=MonitorFromPoint(screen.Location,0), foreground=GetForegroundWindow();
         if(monitor==IntPtr.Zero || foreground==IntPtr.Zero || MonitorFromWindow(foreground,0)!=monitor) return;
         if(op==8) {
-            if(a>=32 && a!=127) Send(new Input{scan=a,flags=4},new Input{scan=a,flags=6});
+            if(a>=32 && a!=127) Send(new Input{type=1,scan=a,flags=4},new Input{type=1,scan=a,flags=6});
         } else if(op==9 && (a is 8 or 9 or 13 or 27 or 32 or >=33 and <=40 or 46 or >=48 and <=57 or >=65 and <=90 or >=112 and <=123)) {
             var keys=new List<Input>();
-            if((b&1)!=0) keys.Add(new Input{vk=17});
-            if((b&2)!=0) keys.Add(new Input{vk=16});
+            if((b&1)!=0) keys.Add(new Input{type=1,vk=17});
+            if((b&2)!=0) keys.Add(new Input{type=1,vk=16});
             uint extended=a is >=33 and <=40 or 46 ? 1u:0u;
-            keys.Add(new Input{vk=a,flags=extended});keys.Add(new Input{vk=a,flags=extended|2});
-            if((b&2)!=0) keys.Add(new Input{vk=16,flags=2});
-            if((b&1)!=0) keys.Add(new Input{vk=17,flags=2});
+            keys.Add(new Input{type=1,vk=a,flags=extended});keys.Add(new Input{type=1,vk=a,flags=extended|2});
+            if((b&2)!=0) keys.Add(new Input{type=1,vk=16,flags=2});
+            if((b&1)!=0) keys.Add(new Input{type=1,vk=17,flags=2});
             Send(keys.ToArray());
         } else if(op==12 && a is >=0xd800 and <=0xdbff && b is >=0xdc00 and <=0xdfff) {
-            Send(new Input{scan=a,flags=4},new Input{scan=a,flags=6},new Input{scan=b,flags=4},new Input{scan=b,flags=6});
+            Send(new Input{type=1,scan=a,flags=4},new Input{type=1,scan=a,flags=6},new Input{type=1,scan=b,flags=4},new Input{type=1,scan=b,flags=6});
         }
     }
 }
