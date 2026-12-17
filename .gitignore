@@ -1,0 +1,15 @@
+build/
+.DS_Store
+*.pfx
+*.key
+*.pem
+.env
+Windows/bin/
+Windows/obj/
+Windows/Device.cs
+Tests/Peer/bin/
+Tests/Peer/obj/
+
+*.pair
+*.der
+network.json
