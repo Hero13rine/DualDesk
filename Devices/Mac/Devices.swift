@@ -19,20 +19,38 @@ struct StateData: Decodable {
     var Clipboard = false
     var Wanted: [String] = []
     var Sharing: [String:String] = [:]
+    var InputAvailable = false
+    var InputWanted = false
+    var InputSession = ""
+    var Edge = ""
+    var DesktopWidth = 0
+    var DesktopHeight = 0
     var summary: String {
         guard let p = Peers.first(where: { $0.Id == Online }) else { return "未连接 · 暂无共享" }
-        return p.title + " · 已连接 · " + (Sharing.isEmpty ? "暂无共享" : Sharing.keys.sorted().joined(separator:"、"))
+        var items = Sharing.keys.sorted()
+        if InputWanted { items.append(InputSession.isEmpty ? "等待键鼠" : Edge.isEmpty ? "键鼠控制区已就绪" : "边缘跨屏已开启") }
+        return p.title + " · 已连接 · " + (items.isEmpty ? "暂无共享" : items.joined(separator:"、"))
     }
 }
 
 final class Store: ObservableObject {
     @Published var data: StateData?
     @Published var error = false
+    @Published var edgeNotice = ""
+    private let edgeControl = EdgeControl()
     private let bridge = PasteboardBridge()
     private let writes = DispatchQueue(label:"DualDesk.pipe")
     private var observers: [NSObjectProtocol] = []
     let helper = Process(), input = Pipe(), output = Pipe()
     init(trial: URL? = nil) {
+        edgeControl.send = { [weak self] in self?.send($0,$1,$2) }
+        edgeControl.report = { [weak self] in self?.edgeNotice = $0 }
+        for event in [NSApplication.didChangeScreenParametersNotification, NSApplication.willTerminateNotification] {
+            observers.append(NotificationCenter.default.addObserver(forName:event,object:nil,queue:.main) { [weak self] _ in
+                guard let self, self.data?.Edge.isEmpty == false else { return }
+                self.send("endInput")
+            })
+        }
         bridge.publish = { [weak self] direction, session, bytes in
             self?.send(bytes == nil ? "skip" : "copy", direction, session, bytes)
         }
@@ -58,6 +76,7 @@ final class Store: ObservableObject {
                         DispatchQueue.main.async {
                             self.bridge.update(state.Sharing)
                             self.data = state
+                            self.edgeControl.update(state)
                         }
                     } else if let item = try? JSONDecoder().decode(Incoming.self, from:buffer[..<i]) {
                         DispatchQueue.main.async { self.bridge.receive(item) }
@@ -65,11 +84,15 @@ final class Store: ObservableObject {
                     buffer.removeSubrange(...i)
                 }
             }
-            DispatchQueue.main.async { self.bridge.update([:]); self.error = true; self.data = nil }
+            DispatchQueue.main.async { self.edgeControl.stop(); self.bridge.update([:]); self.error = true; self.data = nil }
         }
     }
     func send(_ action: String, _ value: String = "", _ id: String = "", _ bytes: Data? = nil) {
-        if ["pauseAll","stop","connect","forget"].contains(action) { bridge.update([:]) }
+        if ["endInput","pauseAll","stop","connect"].contains(action)
+            || (action == "forget" || action == "deny" && value == "发送键鼠输入") && id == data?.Online {
+            edgeControl.stop()
+        }
+        if ["pauseClipboard","pauseAll","stop","connect","forget"].contains(action) { bridge.update([:]) }
         if ["deny","pause"].contains(action), id == data?.Online {
             var sessions = data?.Sharing ?? [:]
             sessions.removeValue(forKey:value)
@@ -83,7 +106,7 @@ final class Store: ObservableObject {
                 var line = try JSONEncoder().encode(message)
                 line.append(10)
                 try input.fileHandleForWriting.write(contentsOf: line)
-            } catch { DispatchQueue.main.async { self.bridge.update([:]); self.error = true } }
+            } catch { DispatchQueue.main.async { self.edgeControl.stop(); self.bridge.update([:]); self.error = true } }
         }
     }
 }
@@ -106,7 +129,8 @@ final class Store: ObservableObject {
         MenuBarExtra("DualDesk", systemImage: "rectangle.connected.to.line.below") {
             Text(store.data?.summary ?? "设备服务未就绪")
             Button("打开设备中心") { openWindow(id:"home"); NSApp.activate(ignoringOtherApps:true) }
-            Button("停止剪贴板") { store.send("pauseAll") }
+            Button("停止键鼠") { store.send("endInput") }
+            Button("停止剪贴板") { store.send("pauseClipboard") }
             Button("停止并断开") { store.send("stop") }
             Divider()
             Button("退出 DualDesk") { NSApp.terminate(nil) }.keyboardShortcut("q")
@@ -117,6 +141,7 @@ final class Store: ObservableObject {
 #endif
 
 final class Fields: ObservableObject {
+    @Published var inputMode = ""
     @Published var selection: String? = ""
     @Published var address = ""
     @Published var alias = ""
@@ -124,7 +149,7 @@ final class Fields: ObservableObject {
 }
 
 struct Home: View {
-    let store: Store
+    @ObservedObject var store: Store
     let d: StateData
     @Environment(\.colorScheme) var scheme
     @StateObject var fields = Fields()
@@ -270,12 +295,44 @@ struct Home: View {
                 }
             }.padding(10)
         }
+        if d.Online == p.Id && d.InputAvailable {
+            VStack(alignment:.leading,spacing:10) {
+                HStack {
+                    Label("键鼠控制",systemImage:"keyboard").font(.title3.bold())
+                    Spacer()
+                    Button(d.InputWanted ? (d.InputSession.isEmpty ? "取消等待" : "停止控制") : "开始发送键鼠") {
+                        store.edgeNotice = ""
+                        if d.InputWanted { store.send("endInput") }
+                        else if fields.inputMode.isEmpty { store.send("startInput","",p.Id) }
+                        else if let problem = EdgeControl.permissionProblem(prompt:true) { store.edgeNotice = problem }
+                        else { store.send("startEdge",fields.inputMode,p.Id) }
+                    }.disabled(!p.Grants.contains("发送键鼠输入"))
+                }
+                if !d.InputWanted {
+                    Picker("控制方式",selection:$fields.inputMode) {
+                        Text("窗口控制区").tag("")
+                        ForEach(ScreenEdge.allCases,id:\.rawValue) { side in
+                            Text("从 Mac " + side.title + "侧跨屏").tag(side.rawValue)
+                        }
+                    }
+                }
+                if let side = ScreenEdge(rawValue:d.InputWanted ? d.Edge : fields.inputMode) {
+                    Text("请先退出 Deskflow。移到 Mac 最" + side.title + "侧进入 Windows，沿原路移回。跨屏时键盘也会切换，按 Esc 停止。关闭面板后仍可跨屏。")
+                } else {
+                    Text("先暂停其他键鼠共享工具。请看对方屏幕操作，控制区对应整个 Windows 桌面。").foregroundStyle(.secondary)
+                }
+                if !store.edgeNotice.isEmpty { Text(store.edgeNotice).foregroundStyle(.orange) }
+                if !d.InputSession.isEmpty && d.Edge.isEmpty {
+                    InputPad(store:store,session:d.InputSession).frame(height:200)
+                }
+            }.padding(16).background(.blue.opacity(0.06),in:RoundedRectangle(cornerRadius:14))
+        }
         if d.Online == p.Id && d.Clipboard {
             VStack(alignment:.leading,spacing:10) {
                 HStack {
                     Label("剪贴板",systemImage:"doc.on.clipboard").font(.title3.bold())
                     Spacer()
-                    if !d.Wanted.isEmpty { Button("全部停止") { store.send("pauseAll") } }
+                    if !d.Wanted.isEmpty { Button("停止剪贴板") { store.send("pauseClipboard") } }
                 }
                 Text("仅同步开始后新复制的内容，接收会覆盖本机剪贴板。请在对方开启对应方向。敏感标记无法识别所有密码。").foregroundStyle(.secondary)
                 ForEach(["文本","图片"],id:\.self) { kind in

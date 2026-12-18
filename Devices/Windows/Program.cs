@@ -20,20 +20,27 @@ static class Program
         try
         {
             using var link = new Link(Path.Combine(Environment.GetFolderPath(
-                Environment.SpecialFolder.LocalApplicationData), "DualDeskDevices"));
+                Environment.SpecialFolder.LocalApplicationData), "DualDeskDevices"), receiver:new InputSink(RemoteInput.Send) { Desktop = RemoteInput.Desktop });
+            using var escape = new System.Threading.Timer(_ => {
+                if (link.View().InputWanted && RemoteInput.Escape) link.Run(new("endInput"));
+            });
+            link.Changed += state => escape.Change(state.InputWanted ? 0 : -1,30);
             using var tray = new Forms.NotifyIcon {
                 Icon = System.Drawing.SystemIcons.Application, Visible = true,
                 Text = "DualDesk · 暂无共享", ContextMenuStrip = new Forms.ContextMenuStrip()
             };
             using var bridge = new ClipboardBridge(link,app.Dispatcher);
+            using var parking = new CursorParking();
             var window = new Dashboard(link);
             void Restore() { window.Show(); window.WindowState = WindowState.Normal; window.Activate(); }
             tray.Click += (_,_) => Restore();
             tray.ContextMenuStrip.Items.Add("打开设备中心", null, (_,_) => Restore());
-            tray.ContextMenuStrip.Items.Add("停止剪贴板", null, (_,_) => link.Run(new("pauseAll")));
+            tray.ContextMenuStrip.Items.Add("停止键鼠", null, (_,_) => link.Run(new("endInput")));
+            tray.ContextMenuStrip.Items.Add("停止剪贴板", null, (_,_) => link.Run(new("pauseClipboard")));
             tray.ContextMenuStrip.Items.Add("停止并断开", null, (_,_) => link.Run(new("stop")));
             tray.ContextMenuStrip.Items.Add("退出 DualDesk", null, (_,_) => app.Shutdown());
             link.Changed += s => app.Dispatcher.InvokeAsync(() => {
+                parking.Update(s);
                 tray.Text = s.Online == "" ? "DualDesk · 未连接 · 暂无共享" : "DualDesk · 已连接 · " + Dashboard.Sharing(s);
                 window.Render(s);
             });
@@ -113,7 +120,11 @@ sealed class Dashboard : Window
         Render(link.View());
     }
 
-    public static string Sharing(Snapshot s) => s.Sharing.Count == 0 ? "暂无共享" : string.Join("、",s.Sharing.Keys);
+    public static string Sharing(Snapshot s) {
+        var items = s.Sharing.Keys.ToList();
+        if (s.InputWanted) items.Add(s.InputSession == "" ? "等待键鼠" : s.Edge == "" ? "接收键鼠" : s.Across ? "跨屏控制中" : "跨屏就绪");
+        return items.Count == 0 ? "暂无共享" : string.Join("、",items);
+    }
     public void Render(Snapshot s)
     {
         status.Text = s.Status;
@@ -192,6 +203,15 @@ sealed class Dashboard : Window
         Add(new Expander { Header = "本机备注与地址  ·  " + peer.Address, Content = options });
         if (s.Online == id && s.Clipboard)
         {
+            if (s.InputAvailable)
+            {
+                Add(Label("键鼠控制",20));
+                Add(Label("允许对方操作整个 Windows 桌面。请先暂停其他键鼠共享工具。本机按住 Esc 可立即停止。"));
+                var control = ActionButton(s.InputWanted ? (s.InputSession == "" ? "取消等待键鼠" : "停止接收键鼠") : "开始接收键鼠",
+                    () => link.Run(RemoteInput.Toggle(s)),s.InputWanted);
+                control.IsEnabled = peer.Grants.Contains("接收键鼠输入");
+                Add(control);
+            }
             Add(Label("剪贴板",20));
             Add(Label("仅同步开始后新复制的内容，接收会覆盖本机剪贴板。请在对方开启对应方向。敏感标记无法识别所有密码。"));
             var actions = new WrapPanel();
@@ -204,7 +224,7 @@ sealed class Dashboard : Window
                 actions.Children.Add(button);
             }
             Add(actions);
-            if (s.Wanted.Length > 0) Add(ActionButton("全部停止", () => link.Run(new("pauseAll"))));
+            if (s.Wanted.Length > 0) Add(ActionButton("停止剪贴板", () => link.Run(new("pauseClipboard"))));
         }
         Add(Label("本机授权",20));
         Add(Label("发送至该设备或接收它的数据。勾选后还需开始共享。取消勾选即撤权。其他功能暂时只保存许可。"));

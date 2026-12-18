@@ -117,6 +117,10 @@
 
 只读画面没有输入权限。用户接管后，显示端根据缩放和裁剪换算坐标，来源端再检查会话、授权、活动目标与边界。坐标系或布局变动时暂停并重新校准。移动事件可合并，按下、松开和释放的顺序必须保留。两端均要能主动结束控制，来源端不能依赖最后一条释放消息必达。
 
+设备中心 F07 预览先做显式接管。Mac 使用 AppKit 控制区，坐标归一化至 Windows 虚拟桌面。Windows 通过 SendInput 执行，按会话记录成功按下的键和按钮。参考下文 Deskflow 的合成按键释放与过期输入过滤逻辑，未移植源码。选择绝对定位便于在有边界的区域内到达整个桌面。边缘模式参考 Deskflow 的边缘比例映射和返回时避开触发区的做法。Mac 只在双方开始后监听移动，跨屏后才启用按键和按钮转发。进入时按边缘比例定位，后续累计相对位移，发送归一化位置。仅修改回穿事件的坐标会让后续移动沿用旧的系统位置。参考 [Deskflow 的 macOS 实现](https://github.com/deskflow/deskflow/blob/42cb8af242ef9f0b4b64e58a9fba1fd8f07fc7be/src/lib/platform/OSXComputer.mm)，隐藏后尝试断开鼠标和本机指针的位置联动。返回时释放远端合成输入，将系统指针和回穿事件同步到原显示器边缘内侧，再恢复联动和可见性。丢弃定位完成前已排队的旧移动，并对紧随其后的首次移动按新落点重算位移，避免短暂折返。紧急停止也恢复本机指针。保留显式控制区，避免将辅助功能变为设备中心的启动要求。实现与证据见[设备中心说明](../Devices/README.md#键鼠预览)。
+
+**光标交接**　参考 Deskflow 的 [OSXComputer](https://github.com/deskflow/deskflow/blob/42cb8af242ef9f0b4b64e58a9fba1fd8f07fc7be/src/lib/platform/OSXComputer.mm) 和 [MSWindowsDesks](https://github.com/deskflow/deskflow/blob/42cb8af242ef9f0b4b64e58a9fba1fd8f07fc7be/src/lib/platform/MSWindowsDesks.cpp) 的行为，独立实现两端光标管理。[Mac](../Devices/Mac/LocalCursor.swift) 仅在本进程连接上临时启用后台光标控制，配对调用隐藏和恢复。SetsCursorInBackground 依赖非公开接口，采用动态查找，缺失时退回公开接口，后台可能残留可见指针。系统升级与分发前需复核。[Windows](../Devices/Windows/CursorParking.cs) 只在同一会话返回时于原指针位置显示不抢焦点的单像素窗口，本机移鼠标、再次进入、停止或断线时撤下。避免全局替换系统指针。独立鼠标在原地直接按键可能落在该像素上，建议先移动再点。
+
 局部输入沿用焦点和边界保护。全局跨屏是另一项能力，需要证明能识别指针归属、交接与取消。无 Deskflow 时仍应保留面板选屏、选窗和文件接收区。与 Deskflow 共存时不改写其配置，不能证明独占输入就退回只读或明确提示先释放控制。
 
 ### F01 从第一阶段开始的窗口试验

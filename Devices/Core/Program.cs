@@ -5,7 +5,7 @@ var temp = args is ["--trial"] ? Directory.CreateTempSubdirectory() : null;
 try
 {
     var dir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "DualDeskDevices");
-    using var link = temp == null ? new Link(dir) :
+    using var link = temp == null ? new Link(dir, sender:true) :
         new Link(temp.FullName, System.Net.IPAddress.Loopback, "Trial", port: 0, remotePort: 0);
     link.Receiving += transfer => Console.WriteLine(JsonSerializer.Serialize(transfer));
     link.Received += transfer => Console.WriteLine(JsonSerializer.Serialize(transfer));

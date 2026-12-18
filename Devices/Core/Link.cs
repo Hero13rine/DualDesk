@@ -13,7 +13,7 @@ public sealed record Candidate(string Name, string Address);
 public sealed record Command(string Action, string Value = "", string Id = "", byte[]? Data = null);
 public sealed record Snapshot(string Name, string Id, string[] Addresses, string Status,
     string Online, int Remaining, Candidate[] Candidates, string Code, string Pending,
-    string Ticket, string Selected, PeerView[] Peers, string[] Features, bool Clipboard, string[] Wanted, Dictionary<string,string> Sharing);
+    string Ticket, string Selected, PeerView[] Peers, string[] Features, bool Clipboard, string[] Wanted, Dictionary<string,string> Sharing, bool InputAvailable, bool InputWanted, string InputSession, string Edge, int DesktopWidth, int DesktopHeight, bool Across);
 public sealed record PeerView(string Id, string Name, string Address, string Alias, string[] Grants);
 
 public sealed partial class Link : IDisposable
@@ -52,8 +52,10 @@ public sealed partial class Link : IDisposable
     static long Now => Environment.TickCount64;
 
     public Link(string dir, IPAddress? local = null, string? label = null, int port = Port, int remotePort = Port,
-                int protocolVersion = 2, int discoveryMs = 90000)
+                int protocolVersion = 2, int discoveryMs = 90000, InputSink? receiver = null, bool sender = false)
     {
+        sink = receiver;
+        role = receiver != null ? "R1" : sender ? "S1" : "";
         protocol = protocolVersion;
         windowMs = discoveryMs;
         bind = local ?? IPAddress.Any;
@@ -83,6 +85,7 @@ public sealed partial class Link : IDisposable
         listener.Start();
         _ = Accept();
         _ = Tick();
+        if (role != "") _ = WatchInput();
     }
 
     void Save(Registry value)
@@ -94,10 +97,10 @@ public sealed partial class Link : IDisposable
 
     public Snapshot View()
     {
-        lock (gate) return new(name, id, addresses, status, online,
+        lock (gate) return new(name, id, addresses, releasePending ? "输入释放失败，正在重试，请检查本机键鼠" : status, online,
             adding == null ? 0 : Math.Max(1, (int)((expires - Now + 999) / 1000)),
             found.Values.ToArray(), code, pending, ticket, registry.Selected,
-            registry.Peers.Select(p => new PeerView(p.Id,p.Name,p.Address,p.Alias,p.Grants ?? [])).ToArray(), Features, clipboard, wanted.Keys.ToArray(), new(sharing));
+            registry.Peers.Select(p => new PeerView(p.Id,p.Name,p.Address,p.Alias,p.Grants ?? [])).ToArray(), Features, clipboard, wanted.Keys.ToArray(), new(sharing), inputAvailable, intent != "", session, edge, width, height, across);
     }
 
     void Publish() => Changed?.Invoke(View());
@@ -174,6 +177,21 @@ public sealed partial class Link : IDisposable
                     case "alias" when peer != null:
                         Replace(peer with { Alias = Clean(cmd.Value).Trim() });
                         break;
+                    case "input":
+                        EnqueueInput(cmd);
+                        return;
+                    case "endInput" when cmd.Id == "" || cmd.Id == session:
+                        EndInput();
+                        break;
+                    case "startInput" or "startEdge" when inputAvailable && peer != null && peer.Id == online && intent == "":
+                        if (peer.Grants?.Contains(role == "S1" ? SendInput : ReceiveInput) == true &&
+                            !releasePending && (cmd.Action == "startInput" ||
+                                role == "S1" && cmd.Value is "left" or "right" or "top" or "bottom"))
+                        {
+                            edge = cmd.Action == "startEdge" ? cmd.Value : "";
+                            intent = Guid.NewGuid().ToString("N");
+                        }
+                        break;
                     case "share" when clipboard && peer != null && peer.Id == online:
                         if (Directions.Contains(cmd.Value) && peer.Grants?.Contains(cmd.Value) == true &&
                             wanted.TryAdd(cmd.Value,Guid.NewGuid().ToString("N")))
@@ -184,6 +202,11 @@ public sealed partial class Link : IDisposable
                         status = "已停止" + cmd.Value;
                         break;
                     case "pauseAll":
+                        EndInput();
+                        foreach (var d in Directions) Pause(d);
+                        status = "已停止所有共享";
+                        break;
+                    case "pauseClipboard":
                         foreach (var d in Directions) Pause(d);
                         status = "已停止剪贴板共享";
                         break;
@@ -215,7 +238,11 @@ public sealed partial class Link : IDisposable
                         {
                             probe = "";
                             revision++;
-                            if (cmd.Action == "deny") Pause(cmd.Value);
+                            if (cmd.Action == "deny")
+                            {
+                                Pause(cmd.Value);
+                                if (cmd.Value == (role == "S1" ? SendInput : ReceiveInput)) EndInput();
+                            }
                             status = "本机授权已更新";
                         }
                         break;
@@ -232,6 +259,29 @@ public sealed partial class Link : IDisposable
     void Replace(Peer p) => Save(registry with { Peers = registry.Peers.Select(x => x.Id == p.Id ? p : x).ToArray() });
     static bool Valid(string s) => IPAddress.TryParse(s,out var ip) && ip.AddressFamily == AddressFamily.InterNetwork
         && ip.ToString() == s && ip.GetAddressBytes()[0] is > 0 and < 224;
+
+    async Task WatchInput()
+    {
+        while (!lifetime.IsCancellationRequested)
+        {
+            await Task.Delay(200);
+            lock (gate)
+            {
+                if (lifetime.IsCancellationRequested) return;
+                if (session != "" && Now - lastPulse > 1200)
+                {
+                    status = "键鼠响应超时，已停止";
+                    EndInput();
+                    Publish();
+                }
+                if (releasePending && sink!.Release())
+                {
+                    releasePending = false;
+                    Publish();
+                }
+            }
+        }
+    }
 
     async Task Tick()
     {

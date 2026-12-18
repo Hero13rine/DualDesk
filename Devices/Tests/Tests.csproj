@@ -6,4 +6,5 @@
   </PropertyGroup>
   <ItemGroup><ProjectReference Include="../Core/Core.csproj"/></ItemGroup>
   <ItemGroup><Compile Include="../Windows/ClipboardFormats.cs" Link="ClipboardFormats.cs" /></ItemGroup>
+  <ItemGroup><Compile Include="../Windows/RemoteInput.cs" Link="RemoteInput.cs" /></ItemGroup>
 </Project>

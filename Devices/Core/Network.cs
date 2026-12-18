@@ -115,7 +115,7 @@ public sealed partial class Link
     // Bounded UTF-8 frames. TLS supplies ordering and integrity within a connection.
     sealed class Wire(SslStream stream)
     {
-        public async Task<string> Exchange(string value, CancellationToken ct)
+        public async Task<string> Exchange(string value, CancellationToken ct, int limit = 512)
         {
             var bytes = Encoding.UTF8.GetBytes(value);
             byte[] size = new byte[2];
@@ -123,7 +123,7 @@ public sealed partial class Link
             await stream.WriteAsync(size.Concat(bytes).ToArray(), ct);
             await stream.ReadExactlyAsync(size, ct);
             var n = BinaryPrimitives.ReadUInt16BigEndian(size);
-            if (n is 0 or > 512) throw new InvalidDataException();
+            if (n == 0 || n > limit) throw new InvalidDataException();
             var buffer = new byte[n];
             await stream.ReadExactlyAsync(buffer, ct);
             return Encoding.UTF8.GetString(buffer);
@@ -222,7 +222,9 @@ public sealed partial class Link
             }
             while (true)
             {
-                await Task.Delay(supported ? 250 : 1800, lifetime.Token);
+                int delay;
+                lock (gate) delay = session != "" ? 8 : supported ? 250 : 1800;
+                await Task.Delay(delay, lifetime.Token);
                 using var heartbeat = CancellationTokenSource.CreateLinkedTokenSource(lifetime.Token);
                 heartbeat.CancelAfter(5000);
                 await CheckPermissions(client, wire, heartbeat.Token);

@@ -1,0 +1,160 @@
+using System.Text.Json;
+
+namespace Devices;
+
+// Coordinates span the virtual desktop. Keys are a subset of Windows virtual keys.
+public readonly record struct Stroke(string Kind, int X, int Y = 0)
+{
+    [System.Text.Json.Serialization.JsonIgnore]
+    public bool Valid => Kind switch {
+        "enter" or "leave" => X == 0 && Y == 0,
+        "move" => X is >= 0 and <= 65535 && Y is >= 0 and <= 65535,
+        "wheel" => X is >= -1200 and <= 1200 && Y == 0,
+        "button" => X is 1 or 2 && Y is 0 or 1,
+        "key" => Y is 0 or 1 && X is 8 or 9 or 13 or 16 or 17 or 18 or 32 or
+            >= 37 and <= 40 or 46 or >= 48 and <= 57 or >= 65 and <= 90 or
+            >= 186 and <= 192 or >= 219 and <= 222,
+        _ => false
+    };
+}
+
+public sealed class InputSink(Func<Stroke,bool> inject)
+{
+    public Func<(int Width,int Height)>? Desktop { get; init; }
+    readonly List<Stroke> held = new();
+    public bool Apply(Stroke s)
+    {
+        if (!s.Valid || s.Kind is "enter" or "leave") return false;
+        if (s.Kind is "move" or "wheel") return inject(s);
+        var down = s with { Y = 1 };
+        if (s.Y == 0 && !held.Contains(down)) return true;
+        if (!inject(s)) return false;
+        if (s.Y == 0) held.Remove(down);
+        else if (!held.Contains(down)) held.Add(down);
+        return true;
+    }
+    public bool Release()
+    {
+        for (int i = held.Count - 1; i >= 0; i--)
+            if (inject(held[i] with { Y = 0 })) held.RemoveAt(i);
+        return held.Count == 0;
+    }
+}
+
+public sealed partial class Link
+{
+    const string SendInput = "发送键鼠输入", ReceiveInput = "接收键鼠输入";
+    readonly List<Stroke> strokes = new();
+    readonly InputSink? sink;
+    readonly string role;
+    bool inputAvailable;
+    string intent = "", session = "";
+    long lastPulse;
+    bool releasePending;
+    string edge = "";
+    int width, height;
+    bool across;
+    bool ApplyInput(Stroke s)
+    {
+        if (!s.Valid) return false;
+        if (s.Kind is "enter" or "leave")
+        {
+            if (edge == "" || across == (s.Kind == "enter") || !sink!.Release()) return false;
+            across = !across;
+            Publish();
+            return true;
+        }
+        return (edge == "" || across) && sink!.Apply(s);
+    }
+    void EndInput()
+    {
+        intent = session = edge = "";
+        width = height = 0;
+        across = false;
+        strokes.Clear();
+        releasePending = sink?.Release() == false;
+    }
+
+    void EnqueueInput(Command cmd)
+    {
+        if (role != "S1" || session == "" || cmd.Id != session) return;
+        if (cmd.Value == "pulse") { lastPulse = Now; return; }
+        if (cmd.Value.Split(',') is [var kind,var x,var y] && int.TryParse(x,out int a) && int.TryParse(y,out int b)
+            && new Stroke(kind,a,b) is { Valid:true } s && strokes.Count < 128)
+        {
+            if (kind == "move" && strokes.Count > 0 && strokes[^1].Kind == kind) strokes[^1] = s;
+            else strokes.Add(s);
+            return;
+        }
+        EndInput();
+        status = "输入异常或积压，已停止";
+        Publish();
+    }
+
+    // Both peers decide framing from the exchanged offers, even if Stop races this round.
+    async Task InputRound(System.Net.Sockets.TcpClient client, Wire wire, Offer local, Offer remote, CancellationToken ct)
+    {
+        string payload = "[]";
+        bool pair = (local.R,remote.R) is ("S1","R1") or ("R1","S1");
+        bool ready = pair && Guid.TryParseExact(local.N,"N",out _) && Guid.TryParseExact(remote.N,"N",out _);
+        string key = role == "S1" ? local.N + remote.N : remote.N + local.N;
+        lock (gate)
+        {
+            if (client != active) return;
+            bool changed = inputAvailable != pair;
+            inputAvailable = pair;
+            if (intent != "" && intent == local.N)
+            {
+                var source = role == "S1" ? local : remote;
+                var target = role == "S1" ? remote : local;
+                var side = source.E ?? "";
+                bool validEdge = side == "" || (side is "left" or "right" or "top" or "bottom" &&
+                    target.W is >= 64 and <= 65535 && target.H is >= 64 and <= 65535);
+                if (ready && (!validEdge || session != "" && (side != edge ||
+                    edge != "" && (width != target.W || height != target.H))))
+                {
+                    EndInput();
+                    status = "跨屏不可用或布局已变化，请更新双方应用或重新开始";
+                    changed = true;
+                }
+                else if (!pair || session != "" && (!ready || key != session))
+                {
+                    EndInput();
+                    changed = true;
+                }
+                else if (ready && session == "")
+                {
+                    session = key;
+                    edge = side;
+                    if (edge != "") (width,height) = (target.W,target.H);
+                    lastPulse = Now;
+                    changed = true;
+                }
+                if (session != "" && role == "S1")
+                {
+                    payload = JsonSerializer.Serialize(strokes);
+                    strokes.Clear();
+                }
+            }
+            if (changed) Publish();
+        }
+        if (!ready) return;
+        var incoming = await wire.Exchange(payload,ct,8192);
+        var batch = JsonSerializer.Deserialize<Stroke[]>(incoming);
+        if (batch == null || batch.Length > 128 || role == "S1" && batch.Length != 0)
+            throw new InvalidDataException();
+        lock (gate)
+        {
+            if (active != client || session != key || role != "R1") return;
+            lastPulse = Now;
+            foreach (var s in batch)
+                if (!ApplyInput(s))
+                {
+                    status = "无法执行输入，已停止";
+                    EndInput();
+                    Publish();
+                    break;
+                }
+        }
+    }
+}

@@ -12,13 +12,25 @@ if (!ClipboardFormats.TryClassify(wpfImage, out var isImage) || !isImage ||
     throw new Exception("Windows clipboard format regression");
 Console.WriteLine("PASS Windows WPF bitmap aliases, standalone aliases, unknown, file and sensitive formats");
 
+int injections = 0;
+var retry = new InputSink(_ => ++injections != 2);
+if (retry.Apply(new("key",27,1)) || retry.Apply(new("move",-1)) ||
+    !retry.Apply(new("button",2)) || !retry.Apply(new("key",65,1)) ||
+    retry.Release() || !retry.Release() || !retry.Release() || injections != 3)
+    throw new Exception("input validation, unmatched up or release retry");
+Console.WriteLine("PASS rejected input, unmatched up, release retry and idempotence");
 var root = Directory.CreateTempSubdirectory();
 try
 {
     using var expiry = new Link(Path.Combine(root.FullName,"expiry"), IPAddress.Loopback, "Test", 49703,49704,discoveryMs:500);
     expiry.Run(new("add"));
-    using var a = new Link(Path.Combine(root.FullName,"a"), IPAddress.Loopback, "Same", 49701,49702);
-    Link OpenB(string folder) => new Link(Path.Combine(root.FullName,folder), IPAddress.Loopback, "Same", 49702,49701);
+    using var a = new Link(Path.Combine(root.FullName,"a"), IPAddress.Loopback, "Same", 49701,49702,sender:true);
+    var events = new System.Collections.Concurrent.ConcurrentQueue<Stroke>();
+    int desktopWidth = 1080;
+    var sink = new InputSink(s => { events.Enqueue(s); return true; }) {
+        Desktop = () => (Volatile.Read(ref desktopWidth),1920)
+    };
+    Link OpenB(string folder) => new Link(Path.Combine(root.FullName,folder), IPAddress.Loopback, "Same", 49702,49701,receiver:sink);
     using var first = OpenB("b");
     var b = first;
     async Task Until(Func<bool> check, string label)
@@ -129,16 +141,101 @@ try
     if (inboxA.Count + inboxB.Count != 5) throw new Exception("concurrent copy conflict");
     a.Run(new("pauseAll"));
     await Until(() => a.View().Sharing.Count + b.View().Sharing.Count == 0, "stop both directions");
+    await Until(() => a.View().InputAvailable && b.View().InputAvailable,"input negotiation");
+    a.Run(new("startInput","",bid));
+    if (a.View().InputWanted) throw new Exception("missing input grant");
+    a.Run(new("allow","发送键鼠输入",bid));
+    b.Run(new("allow","接收键鼠输入",aid));
+    b.Run(RemoteInput.Toggle(b.View()));
+    if (!b.View().InputWanted) throw new Exception("Windows wait button");
+    b.Run(RemoteInput.Toggle(b.View()));
+    if (b.View().InputWanted) throw new Exception("Windows cancel button");
+    Console.WriteLine("PASS Windows panel starts and cancels waiting");
+    async Task<string> StartInput()
+    {
+        a.Run(new("startInput","",bid));
+        b.Run(new("startInput","",aid));
+        await Until(() => a.View().InputSession != "" && a.View().InputSession == b.View().InputSession,"explicit takeover");
+        return a.View().InputSession;
+    }
+    async Task<string> StartEdge()
+    {
+        a.Run(new("startEdge","right",bid));
+        b.Run(new("startInput","",aid));
+        await Until(() => a.View().InputSession != "" && a.View().InputSession == b.View().InputSession &&
+            b.View().Edge == "right" && a.View().DesktopWidth == 1080 && a.View().DesktopHeight == 1920,
+            "edge negotiation with portrait desktop");
+        return a.View().InputSession;
+    }
+    await StartInput();
+    var oldStop = RemoteInput.Toggle(b.View());
+    b.Run(oldStop);
+    await Until(()=>!a.View().InputWanted && !b.View().InputWanted,"Windows panel stops active input");
+    a.Run(new("startEdge","unknown",bid));
+    if (a.View().InputWanted) throw new Exception("invalid edge");
+    var edgeToken = await StartEdge();
+    b.Run(oldStop);
+    if (b.View().InputSession != edgeToken) throw new Exception("stale Windows stop");
+    a.Run(new("input","key,65,1",edgeToken));
+    await Until(() => !b.View().InputWanted && !a.View().InputWanted && events.IsEmpty,"no injection before entry");
+    edgeToken = await StartEdge();
+    foreach(var stroke in new[]{"enter,0,0","move,120,32767","key,17,1","button,1,1"})
+        a.Run(new("input",stroke,edgeToken));
+    await Until(()=>b.View().Across && events.Count==3,"edge enters control");
+    a.Run(new("input","leave,0,0",edgeToken));
+    await Until(()=>!b.View().Across && b.View().InputSession==edgeToken &&
+        events.Skip(3).SequenceEqual(new Stroke[]{new("button",1),new("key",17)}),"return releases and keeps session");
+    var returned = b.View();
+    if (!RemoteInput.Returned(edgeToken,returned) ||
+        RemoteInput.Returned("",returned) || RemoteInput.Returned("stale",returned) ||
+        RemoteInput.Returned(edgeToken,returned with { Across=true }) ||
+        RemoteInput.Returned(edgeToken,returned with { Edge="" }) ||
+        RemoteInput.Returned(edgeToken,returned with { InputSession="" }))
+        throw new Exception("cursor visibility transition");
+    Console.WriteLine("PASS park Windows pointer only on same-session edge return");
+    a.Run(new("input","enter,0,0",edgeToken));
+    a.Run(new("input","key,16,1",edgeToken));
+    await Until(()=>b.View().Across && events.Count==6,"re-entry without restart");
+    Volatile.Write(ref desktopWidth,1920);
+    await Until(()=>!a.View().InputWanted && !b.View().InputWanted && events.Count==7 &&
+        events.Last()==new Stroke("key",16),"layout change releases and cancels");
+    Volatile.Write(ref desktopWidth,0);
+    a.Run(new("startEdge","left",bid));
+    b.Run(new("startInput","",aid));
+    await Until(()=>!a.View().InputWanted && !b.View().InputWanted,"receiver without edge dimensions fails closed");
+    events.Clear();
+    var token = await StartInput();
+    foreach (var stroke in new[]{"key,16,1","key,16,1","button,1,1","move,500,900","wheel,-120,0"})
+        a.Run(new("input",stroke,token));
+    await Until(() => events.Count == 5,"ordered drag and repeat");
+    b.Run(new("deny","接收键鼠输入",aid));
+    await Until(() => !a.View().InputWanted && events.Count == 7,"receiver revoke releases once");
+    if (!events.Skip(5).SequenceEqual(new Stroke[]{new("button",1),new("key",16)})) throw new Exception("release order");
+    b.Run(new("allow","接收键鼠输入",aid));
+    var fresh = await StartInput();
+    a.Run(new("input","key,65,1",token));
+    a.Run(new("input","key,66,1",fresh));
+    await Until(() => events.Count == 9 && !b.View().InputWanted && events.Last() == new Stroke("key",66),"stale input ignored and stalled sender released");
     Enable(a,"发送文本");
     Enable(b,"接收文本");
     await Until(() => a.View().Sharing.Count == 1 && b.View().Sharing.Count == 1,"ready before disconnect");
+    fresh = await StartInput();
+    a.Run(new("input","button,2,1",fresh));
+    await Until(() => events.Count == 10,"input alongside clipboard");
     b.Dispose();
-    await Until(() => a.View().Online == "", "disconnect detected");
+    await Until(() => a.View().Online == "" && events.Count == 11 && events.Last() == new Stroke("button",2) && !a.View().InputWanted, "disconnect releases input");
     using var restored = OpenB("b");
     b = restored;
     await Until(() => a.View().Online == bid && b.View().Online == aid, "restart and automatic reconnect");
     await Until(() => a.View().Clipboard && b.View().Clipboard &&
         a.View().Wanted.Length + b.View().Wanted.Length == 0, "reconnect starts idle");
+    await Until(() => b.View().InputAvailable && a.View().InputAvailable,"renegotiated input, no replay");
+    fresh = await StartInput();
+    a.Run(new("input","key,17,1",fresh));
+    await Until(() => events.Count == 12,"held Ctrl before sender disconnect");
+    a.Run(new("stop"));
+    await Until(() => b.View().Online == "" && !b.View().InputWanted && events.Count == 13 &&
+        events.Last() == new Stroke("key",17),"receiver releases on transport loss");
     b.Dispose();
     await Until(() => a.View().Online == "", "offline");
     using var replacement = OpenB("c");

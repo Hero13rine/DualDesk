@@ -1,10 +1,148 @@
 import AppKit
 import SwiftUI
 
+// Exercise AppKit handlers without stealing keyboard focus from the user.
+final class SyntheticWindow: NSWindow {
+    override var isKeyWindow: Bool { true }
+}
+
 @main struct Trial {
+    @MainActor static func inputTrial() {
+        let bounds = NSRect(x:0,y:0,width:400,height:200)
+        let w = SyntheticWindow(contentRect:bounds,styleMask:.titled,backing:.buffered,defer:false)
+        w.isReleasedWhenClosed = false
+        let pad = ControlSurface(frame:bounds)
+        w.contentView = pad
+        var commands = [String]()
+        func click(_ x:CGFloat) -> NSEvent {
+            NSEvent.mouseEvent(with:.leftMouseDown,location:.init(x:x,y:100),modifierFlags:[],timestamp:0,
+                               windowNumber:w.windowNumber,context:nil,eventNumber:0,clickCount:1,pressure:1)!
+        }
+        func key(_ code:UInt16) -> NSEvent {
+            NSEvent.keyEvent(with:.keyDown,location:.zero,modifierFlags:[],timestamp:0,windowNumber:w.windowNumber,
+                             context:nil,characters:"",charactersIgnoringModifiers:"",isARepeat:false,keyCode:code)!
+        }
+        for reason in 0...2 {
+            commands = []
+            pad.bind(String(reason)) { commands.append($0 + $1) }
+            pad.keyDown(with:key(0))
+            pad.mouseDown(with:click(200))
+            precondition(commands == ["inputmove,32767,32767"])
+            pad.mouseDown(with:click(200))
+            pad.keyDown(with:key(0))
+            precondition(commands.suffix(2) == ["inputbutton,1,1","inputkey,65,1"])
+            if reason == 0 { pad.keyDown(with:key(53)) }
+            if reason == 1 { pad.mouseDragged(with:click(-1)) }
+            if reason == 2 { NotificationCenter.default.post(name:NSWindow.didResignKeyNotification,object:w) }
+            pad.keyDown(with:key(0))
+            precondition(commands.last == "endInput" && commands.count == 5)
+        }
+        w.close()
+        print("PASS AppKit control pad gating, coordinates, Esc, drag outside and focus loss")
+    }
+
     @MainActor static func main() throws {
         let app = NSApplication.shared
         app.setActivationPolicy(.accessory)
+        inputTrial()
+        var hides = [Bool](), settings = [Bool]()
+        var firstShow = true
+        var associations = [Bool]()
+        let cursor = LocalCursor(change:{ _, hide in
+            hides.append(hide)
+            if !hide && firstShow { firstShow = false; return .failure }
+            return .success
+        },configure:{ settings.append($0); return true },associate:{
+            associations.append($0)
+            return associations.count == 2 ? .failure : .success
+        })
+        cursor.hide()
+        cursor.hide()
+        cursor.restore()
+        cursor.restore()
+        cursor.restore()
+        precondition(hides == [true,false,false] && settings == [true,false])
+        precondition(associations == [false,true,true])
+        let fallback = LocalCursor(change:{ _,hide in hides.append(hide); return .failure },configure:{ _ in false })
+        fallback.hide()
+        fallback.restore()
+        precondition(hides == [true,false,false,true])
+        print("PASS background cursor visibility balance, retry and unavailable API fallback")
+        let local = CGRect(x:-800,y:-100,width:800,height:600)
+        let remote = CGSize(width:1080,height:1920)
+        for edge in ScreenEdge.allCases {
+            let horizontal = edge.horizontal
+            let axis = edge.sign * edge.boundary(local)
+            let p = horizontal ? CGPoint(x:axis,y:local.midY) : CGPoint(x:local.midX,y:axis)
+            let outward = horizontal ? CGPoint(x:edge.sign,y:0) : CGPoint(x:0,y:edge.sign)
+            let inward = CGPoint(x:-4*outward.x,y:-4*outward.y)
+            precondition(edge.entrance(p,inward,displays:[local],remote:remote) == nil)
+            var route = edge.entrance(p,outward,displays:[local],remote:remote)!
+            precondition(route.fraction == 0.5 && route.position.contains("32768"))
+            precondition(!route.move(inward,dragging:true))
+            precondition(route.move(inward,dragging:false) && local.contains(route.landing))
+            precondition(edge.entrance(route.landing,outward,displays:[local],remote:remote) == nil)
+            precondition(route.move(CGPoint(x:inward.x*10,y:inward.y*10),dragging:false))
+            precondition(route.inset == 12 && local.contains(route.landing))
+        }
+        precondition(ScreenEdge.right.entrance(CGPoint(x:0,y:200),CGPoint(x:1,y:0),
+            displays:[local,local.offsetBy(dx:800,dy:0)],remote:remote) == nil)
+        print("PASS four edges, negative origins, internal seam, drag guard and return inset")
+        let origin = ReturnOrigin(point:CGPoint(x:2036,y:500),time:10_000_000)
+        let sample = CGEvent(source:nil)!
+        sample.type = .mouseMoved
+        for (i, x) in [1279,1277].enumerated() {
+            sample.location = CGPoint(x:x,y:331-i)
+            sample.timestamp = 9_000_000 + UInt64(i)*1_000_000
+            precondition(!origin.accept(sample))
+        }
+        sample.location = CGPoint(x:2030,y:497)
+        sample.timestamp = 11_000_000
+        sample.setIntegerValueField(.mouseEventDeltaX,value:752)
+        sample.setIntegerValueField(.mouseEventDeltaY,value:166)
+        precondition(origin.accept(sample))
+        precondition(sample.getIntegerValueField(.mouseEventDeltaX) == -6)
+        precondition(sample.getIntegerValueField(.mouseEventDeltaY) == -3)
+        sample.timestamp = 100_000_000
+        sample.setIntegerValueField(.mouseEventDeltaX,value:-45)
+        precondition(origin.accept(sample) && sample.getIntegerValueField(.mouseEventDeltaX) == -45)
+        print("PASS stale pre-warp moves, first fresh delta and delayed motion")
+        let edgeControl = EdgeControl()
+        var transcript: [String] = []
+        edgeControl.send = { action,value,_ in transcript.append(action == "input" ? value : action) }
+        let event = CGEvent(source:nil)!
+        event.flags = []
+        event.location = CGPoint(x:-1,y:200)
+        func replay(_ type:CGEventType, _ dx:Int64 = 0) -> Bool {
+            event.type = type
+            event.setIntegerValueField(.mouseEventDeltaX,value:dx)
+            event.setIntegerValueField(.mouseEventDeltaY,value:0)
+            return edgeControl.replay(type,event,display:local,remote:remote)
+        }
+        precondition(!replay(.keyDown) && transcript.isEmpty)
+        precondition(replay(.mouseMoved,1) && transcript.first == "enter,0,0")
+        event.type = .keyDown
+        event.setIntegerValueField(.keyboardEventKeycode,value:0)
+        precondition(replay(.keyDown) && transcript.last == "key,65,1")
+        precondition(replay(.keyUp) && transcript.last == "key,65,0")
+        precondition(replay(.leftMouseDown) && replay(.leftMouseDragged,-10) && transcript.last!.hasPrefix("move,"))
+        precondition(replay(.leftMouseUp) && !replay(.mouseMoved,-1) && transcript.last == "leave,0,0")
+        precondition(event.location == CGPoint(x:-12,y:200))
+        precondition(event.getIntegerValueField(.mouseEventDeltaX) == 0)
+        print("PASS original return event delivered at fixed inset without remote delta")
+        event.location = CGPoint(x:-1,y:200)
+        precondition(!replay(.keyDown) && replay(.mouseMoved,1))
+        event.type = .keyDown
+        event.setIntegerValueField(.keyboardEventKeycode,value:53)
+        precondition(replay(.keyDown) && transcript.last == "endInput")
+        for reason in [CGEventType.tapDisabledByTimeout,.tapDisabledByUserInput] {
+            precondition(replay(.mouseMoved,1))
+            let oldCount = transcript.count
+            precondition(!edgeControl.replay(reason,event,display:local,remote:remote))
+            precondition(transcript.count == oldCount + 1 && transcript.last == "endInput")
+        }
+        print("PASS active tap interruption releases control")
+        print("PASS isolated Quartz replay, key gating, drag, leave, re-entry and Escape")
         let rect = NSRect(x: 80, y: 100, width: 880, height: 630)
         let window = NSWindow(contentRect: rect, styleMask: [.titled, .resizable], backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
@@ -100,15 +238,15 @@ import SwiftUI
         store.helper.waitUntilExit()
         precondition(store.helper.terminationStatus == 0)
         print("PASS Swift UI to .NET helper startup, add, cancel and clean exit")
-        for page in 0...2 {
+        for page in 0...3 {
             let dark = page == 1
-            let connected = page == 2
-            let peer = Peer(Id:"FEDCBA987654",Name:"Desktop",Address:"192.0.2.22",Alias:"",Grants:["接收文本","发送文本"])
+            let connected = page >= 2
+            let peer = Peer(Id:"FEDCBA987654",Name:"Desktop",Address:"192.0.2.22",Alias:"",Grants:["接收文本","发送文本","发送键鼠输入"])
             let data = StateData(Name:"Notebook", Id:"0123456789ABCDEF", Addresses:["192.0.2.15"],
                 Status: connected ? "剪贴板已启用，仅同步新复制的内容" : dark ? "请在两端核对全部字符，一致后分别确认" : "选择添加设备，在两台电脑上打开添加页",
                 Online:connected ? peer.Id : "", Remaining:dark ? 75 : 0, Candidates:[], Code: dark ? "A0BCDE1234" : "",
                 Pending:"Desktop · 1234567890", Ticket:"", Selected:"", Peers:connected ? [peer] : [], Features:["文本","图片","文件","音频","窗口画面","屏幕画面","键鼠输入","显示交接"],
-                Clipboard:connected,Wanted:connected ? ["接收文本"] : [],Sharing:connected ? ["接收文本":"test"] : [:])
+                Clipboard:connected,Wanted:connected ? ["接收文本"] : [],Sharing:connected ? ["接收文本":"test"] : [:], InputAvailable:connected, InputWanted:connected, InputSession:connected ? "sample" : "",Edge:page == 3 ? "right" : "")
             let view = NSHostingView(rootView: Home(store:store, d:data).background(Color(nsColor:.windowBackgroundColor)).environment(\.colorScheme,dark ? .dark : .light))
             window.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
             window.contentView = view
@@ -116,7 +254,7 @@ import SwiftUI
             RunLoop.current.run(until: Date().addingTimeInterval(0.6))
             let bitmap = view.bitmapImageRepForCachingDisplay(in:view.bounds)!
             view.cacheDisplay(in:view.bounds, to:bitmap)
-            try bitmap.representation(using:.png, properties:[:])!.write(to:URL(fileURLWithPath:connected ? "build/devices-clipboard.png" : "build/devices-\(dark).png"))
+            try bitmap.representation(using:.png, properties:[:])!.write(to:URL(fileURLWithPath:page == 3 ? "build/devices-edge.png" : connected ? "build/devices-clipboard.png" : "build/devices-\(dark).png"))
         }
         window.close()
     }

@@ -19,6 +19,8 @@ public sealed partial class Link
 
     void ResetSharing()
     {
+        EndInput();
+        inputAvailable = false;
         wanted.Clear();
         sharing.Clear();
         queued = null;
@@ -46,7 +48,7 @@ public sealed partial class Link
         else status = "已跳过不支持的格式或超限内容";
     }
 
-    record Offer(Dictionary<string,string> Wants, long Clock, string Direction, string Key, int Length);
+    record Offer(Dictionary<string,string> Wants, long Clock, string Direction, string Key, int Length, string? R, string? N, string? E, int W, int H);
 
     async Task ShareRound(TcpClient client, Wire wire, CancellationToken ct)
     {
@@ -57,7 +59,8 @@ public sealed partial class Link
             if (active != client) return;
             sent = queued;
             queued = null;
-            local = new(new(wanted), clock, sent?.Direction ?? "", sent?.Session ?? "", sent?.Data.Length ?? 0);
+            var size = intent != "" ? sink?.Desktop?.Invoke() ?? default : default;
+            local = new(new(wanted), clock, sent?.Direction ?? "", sent?.Session ?? "", sent?.Data.Length ?? 0, role, intent, edge, size.Width, size.Height);
         }
         var header = await wire.Exchange(JsonSerializer.Serialize(local), ct);
         var remote = JsonSerializer.Deserialize<Offer>(header) ?? throw new InvalidDataException();
@@ -66,6 +69,7 @@ public sealed partial class Link
             remote.Length < 0 || remote.Length > 0 && (remote.Direction is not ("发送文本" or "发送图片")
                 || remote.Length > Limit(remote.Direction))) throw new InvalidDataException();
 
+        await InputRound(client,wire,local,remote,ct);
         string receive = remote.Length > 0 ? Other(remote.Direction) : "";
         bool accept;
         lock (gate)
