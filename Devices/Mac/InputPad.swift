@@ -30,6 +30,8 @@ final class ControlSurface: NSView {
     private var timer: Timer?
     private var armed = false
     private var modifiers = Set<Int>()
+    // A modifier can change before key-up. Release only keys forwarded by this session.
+    private var forwarded: [UInt16:Int] = [:]
     private var tracking: NSTrackingArea?
     var extended = false
     var mapping = ShortcutMapping()
@@ -72,6 +74,7 @@ final class ControlSurface: NSView {
         timer = nil
         armed = false
         modifiers.removeAll()
+        forwarded.removeAll()
         wheel = 0
         horizontal = 0
         output?("endInput","")
@@ -158,7 +161,7 @@ final class ControlSurface: NSView {
     override func performKeyEquivalent(with e:NSEvent) -> Bool {
         guard armed, window?.firstResponder === self, e.modifierFlags.contains(.command),
               let key = Self.key(e.keyCode,extended:extended) else { return super.performKeyEquivalent(with:e) }
-        guard mapping.windowsKey else { return true }
+        guard mapping.windowsKey, forwarded[e.keyCode] == nil else { return true }
         flagsChanged(with:e)
         emit("key,\(key),1")
         emit("key,\(key),0")
@@ -166,9 +169,13 @@ final class ControlSurface: NSView {
     }
     override func keyDown(with e:NSEvent) {
         if e.keyCode == 53 { stop(); return }
-        if armed, mapping.windowsKey || !e.modifierFlags.contains(.command), let key = Self.key(e.keyCode,extended:extended) { emit("key,\(key),1") }
+        guard armed, mapping.windowsKey || !e.modifierFlags.contains(.command),
+              let key = Self.key(e.keyCode,extended:extended) else { return }
+        forwarded[e.keyCode] = key
+        emit("key,\(key),1")
     }
     override func keyUp(with e:NSEvent) {
-        if armed, mapping.windowsKey || !e.modifierFlags.contains(.command), let key = Self.key(e.keyCode,extended:extended) { emit("key,\(key),0") }
+        guard armed, let key = forwarded.removeValue(forKey:e.keyCode) else { return }
+        emit("key,\(key),0")
     }
 }

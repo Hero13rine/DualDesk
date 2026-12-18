@@ -186,6 +186,25 @@ try
             "edge negotiation with portrait desktop");
         return a.View().InputSession;
     }
+    // Both platform lock handlers issue pauseAll. Exercise each side with held input.
+    foreach (var locking in new[] { a, b })
+    {
+        var lockToken = await StartEdge();
+        foreach (var stroke in new[]{"enter,0,0","key,91,1","key,86,1","key,86,0","key,91,0","key,17,1","button,1,1"})
+            a.Run(new("input",stroke,lockToken));
+        await Until(()=>events.Count==6,"Win+V followed by held Ctrl and mouse");
+        locking.Run(new("pauseAll"));
+        await Until(()=>!a.View().InputWanted && !b.View().InputWanted && !b.View().Across,
+            "lock command stops both peers");
+        a.Run(new("input","key,65,1",lockToken));
+        await Task.Delay(300);
+        if (a.View().Online!=bid || b.View().Online!=aid || a.View().InputWanted || b.View().InputWanted ||
+            !events.SequenceEqual(new Stroke[]{new("key",91,1),new("key",86,1),new("key",86),new("key",91),
+                new("key",17,1),new("button",1,1),new("button",1),new("key",17)}))
+            throw new Exception("lock release, stale input or automatic restart");
+        events.Clear();
+    }
+    Console.WriteLine("PASS sender and receiver lock commands release held input without replay");
     await StartInput();
     var oldStop = RemoteInput.Toggle(b.View());
     b.Run(oldStop);
