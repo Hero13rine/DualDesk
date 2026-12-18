@@ -13,7 +13,7 @@ public sealed record Candidate(string Name, string Address);
 public sealed record Command(string Action, string Value = "", string Id = "", byte[]? Data = null);
 public sealed record Snapshot(string Name, string Id, string[] Addresses, string Status,
     string Online, int Remaining, Candidate[] Candidates, string Code, string Pending,
-    string Ticket, string Selected, PeerView[] Peers, string[] Features, bool Clipboard, string[] Wanted, Dictionary<string,string> Sharing, bool InputAvailable, bool InputWanted, string InputSession, string Edge, int DesktopWidth, int DesktopHeight, bool Across);
+    string Ticket, string Selected, PeerView[] Peers, string[] Features, bool Clipboard, string[] Wanted, Dictionary<string,string> Sharing, bool InputAvailable, bool InputWanted, string InputSession, string Edge, int DesktopWidth, int DesktopHeight, bool Across, bool ExtendedInput, bool WindowsKey);
 public sealed record PeerView(string Id, string Name, string Address, string Alias, string[] Grants);
 
 public sealed partial class Link : IDisposable
@@ -100,7 +100,7 @@ public sealed partial class Link : IDisposable
         lock (gate) return new(name, id, addresses, releasePending ? "输入释放失败，正在重试，请检查本机键鼠" : status, online,
             adding == null ? 0 : Math.Max(1, (int)((expires - Now + 999) / 1000)),
             found.Values.ToArray(), code, pending, ticket, registry.Selected,
-            registry.Peers.Select(p => new PeerView(p.Id,p.Name,p.Address,p.Alias,p.Grants ?? [])).ToArray(), Features, clipboard, wanted.Keys.ToArray(), new(sharing), inputAvailable, intent != "", session, edge, width, height, across);
+            registry.Peers.Select(p => new PeerView(p.Id,p.Name,p.Address,p.Alias,p.Grants ?? [])).ToArray(), Features, clipboard, wanted.Keys.ToArray(), new(sharing), inputAvailable, intent != "", session, edge, width, height, across, extendedInput, windowsKey);
     }
 
     void Publish() => Changed?.Invoke(View());
@@ -177,6 +177,18 @@ public sealed partial class Link : IDisposable
                     case "alias" when peer != null:
                         Replace(peer with { Alias = Clean(cmd.Value).Trim() });
                         break;
+                    case "sync" when clipboard && peer != null && peer.Id == online:
+                        var directions = Directions.Where(d => cmd.Value == "全部" || d[2..] == cmd.Value).ToArray();
+                        if (directions.Length == 0) break;
+                        Grant(peer,directions);
+                        foreach (var direction in directions) wanted.TryAdd(direction,Guid.NewGuid().ToString("N"));
+                        status = "已开启双向同步，等待对方开启对应项目";
+                        break;
+                    case "enableInput" when inputAvailable && peer != null && peer.Id == online && intent == "":
+                        if (cmd.Value != "" && (role != "S1" || cmd.Value is not ("left" or "right" or "top" or "bottom"))) break;
+                        Grant(peer,[role == "S1" ? SendInput : ReceiveInput]);
+                        if (!releasePending) { edge = cmd.Value; intent = Guid.NewGuid().ToString("N"); }
+                        break;
                     case "input":
                         EnqueueInput(cmd);
                         return;
@@ -216,7 +228,11 @@ public sealed partial class Link : IDisposable
                     case "skip" when sharing.Count > 0:
                         queued = null;
                         clock++;
-                        status = "已跳过敏感、超限或不支持的剪贴板内容";
+                        status = cmd.Value switch {
+                            "发送图片" => "图片未同步，请在两端开启图片同步",
+                            "发送文本" => "文本未同步，请在两端开启文本同步",
+                            _ => "已跳过敏感、超限或不支持的剪贴板内容"
+                        };
                         break;
                     case "check" when peer != null && peer.Id == online:
                         revision++;
@@ -255,6 +271,14 @@ public sealed partial class Link : IDisposable
             }
             Publish();
         }
+    }
+    void Grant(Peer peer,string[] directions)
+    {
+        var grants = peer.Grants ?? [];
+        if (directions.All(grants.Contains)) return;
+        Replace(peer with { Grants = grants.Union(directions).ToArray() });
+        probe = "";
+        revision++;
     }
     void Replace(Peer p) => Save(registry with { Peers = registry.Peers.Select(x => x.Id == p.Id ? p : x).ToArray() });
     static bool Valid(string s) => IPAddress.TryParse(s,out var ip) && ip.AddressFamily == AddressFamily.InterNetwork

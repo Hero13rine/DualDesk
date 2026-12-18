@@ -5,19 +5,20 @@ namespace Devices;
 
 internal static class ClipboardFormats
 {
+    // Only read portable data. A native format can coexist with arbitrary editor metadata.
+    public static bool HasText(string[] formats) =>
+        formats.Any(f => f is "UnicodeText" or "Text" or "OEMText");
+
     public static bool TryClassify(string[] formats, out bool image)
     {
-        bool nativeBitmap = formats.Contains("Bitmap", StringComparer.Ordinal);
-        image = nativeBitmap || formats.Any(f => f is "PNG" or "DeviceIndependentBitmap" or "Format17" or "Dib" or "DibV5");
-        // WPF advertises managed aliases alongside the native bitmap. Never read
-        // those objects, and never accept the aliases without a native bitmap.
-        return formats.Length != 0 && formats.All(f => f switch
-        {
-            "Text" or "UnicodeText" or "System.String" or "OEMText" or "Locale" or
-            "HTML Format" or "Rich Text Format" or "Bitmap" or "DeviceIndependentBitmap" or
-            "Format17" or "PNG" or "Dib" or "DibV5" => true,
-            "System.Drawing.Bitmap" or "System.Windows.Media.Imaging.BitmapSource" => nativeBitmap,
-            _ => false
-        });
+        image = formats.Any(f => f is "Bitmap" or "PNG" or "DeviceIndependentBitmap" or "Format17" or "Dib" or "DibV5");
+        if (!image && !HasText(formats)) return false;
+        return !formats.Any(f => f.ToLowerInvariant() is
+            "filedrop" or "filename" or "filenamew" or "filecontents" or "filegroupdescriptor" or
+            "filegroupdescriptorw" or "shell idlist array" or "excludeclipboardcontentfrommonitorprocessing"
+            or "canincludeinclipboardhistory" or "canuploadtocloudclipboard" or "clipboard viewer ignore"
+            || f.Contains("password",StringComparison.OrdinalIgnoreCase)
+            || f.Contains("sensitive",StringComparison.OrdinalIgnoreCase)
+            || f.Contains("confidential",StringComparison.OrdinalIgnoreCase));
     }
 }

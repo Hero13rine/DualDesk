@@ -21,8 +21,12 @@ static class Program
         {
             using var link = new Link(Path.Combine(Environment.GetFolderPath(
                 Environment.SpecialFolder.LocalApplicationData), "DualDeskDevices"), receiver:new InputSink(RemoteInput.Send) { Desktop = RemoteInput.Desktop });
+            long escapeStart = 0;
             using var escape = new System.Threading.Timer(_ => {
-                if (link.View().InputWanted && RemoteInput.Escape) link.Run(new("endInput"));
+                var current = link.View();
+                if (!current.InputWanted || !RemoteInput.Escape) { escapeStart = 0; return; }
+                if (escapeStart == 0) escapeStart = Environment.TickCount64;
+                if (Environment.TickCount64 - escapeStart >= 650) link.Run(new("endInput","",current.InputSession));
             });
             link.Changed += state => escape.Change(state.InputWanted ? 0 : -1,30);
             using var tray = new Forms.NotifyIcon {
@@ -120,8 +124,21 @@ sealed class Dashboard : Window
         Render(link.View());
     }
 
+    static string ClipboardStatus(Snapshot s)
+    {
+        if (s.Wanted.Length == 0) return "两端开启后，同步新复制的内容。";
+        if (s.Sharing.Count == 0) return "等待另一台电脑开启同步";
+        var active = new System.Collections.Generic.List<string>();
+        foreach (var kind in new[]{"文本","图片"})
+        {
+            bool send = s.Sharing.ContainsKey("发送"+kind), receive = s.Sharing.ContainsKey("接收"+kind);
+            if (send || receive) active.Add((send && receive ? "双向同步" : send ? "发送" : "接收") + kind);
+        }
+        return string.Join("、",active) + (s.Sharing.Count < s.Wanted.Length ? " · 其余项目等待对方开启" : "");
+    }
     public static string Sharing(Snapshot s) {
-        var items = s.Sharing.Keys.ToList();
+        var items = new System.Collections.Generic.List<string>();
+        if (s.Wanted.Length > 0) items.Add(ClipboardStatus(s));
         if (s.InputWanted) items.Add(s.InputSession == "" ? "等待键鼠" : s.Edge == "" ? "接收键鼠" : s.Across ? "跨屏控制中" : "跨屏就绪");
         return items.Count == 0 ? "暂无共享" : string.Join("、",items);
     }
@@ -206,14 +223,20 @@ sealed class Dashboard : Window
             if (s.InputAvailable)
             {
                 Add(Label("键鼠控制",20));
-                Add(Label("允许对方操作整个 Windows 桌面。请先暂停其他键鼠共享工具。本机按住 Esc 可立即停止。"));
-                var control = ActionButton(s.InputWanted ? (s.InputSession == "" ? "取消等待键鼠" : "停止接收键鼠") : "开始接收键鼠",
+                Add(Label("允许对方操作整个 Windows 桌面。请先暂停其他键鼠共享工具。本机按住 Esc 约一秒可停止。"));
+                var control = ActionButton(s.InputWanted ? (s.InputSession == "" ? "取消等待键鼠" : "停止键鼠共享") : "开启键鼠共享",
                     () => link.Run(RemoteInput.Toggle(s)),s.InputWanted);
-                control.IsEnabled = peer.Grants.Contains("接收键鼠输入");
                 Add(control);
             }
             Add(Label("剪贴板",20));
-            Add(Label("仅同步开始后新复制的内容，接收会覆盖本机剪贴板。请在对方开启对应方向。敏感标记无法识别所有密码。"));
+            Add(Label(ClipboardStatus(s)));
+            if (s.Wanted.Length < 4)
+            {
+                var quick = Row(ActionButton("双向同步文本和图片",()=>link.Run(new("sync","全部",id)),true));
+                if (!s.Wanted.Contains("发送文本") || !s.Wanted.Contains("接收文本"))
+                    quick.Children.Add(ActionButton("双向同步文本",()=>link.Run(new("sync","文本",id))));
+                Add(quick);
+            }
             var actions = new WrapPanel();
             foreach (var grant in new[] {"发送文本","接收文本","发送图片","接收图片"})
             {
@@ -223,11 +246,12 @@ sealed class Dashboard : Window
                 button.IsEnabled = peer.Grants.Contains(grant);
                 actions.Children.Add(button);
             }
-            Add(actions);
+            Add(new Expander { Header = "单向共享", Content = actions });
             if (s.Wanted.Length > 0) Add(ActionButton("停止剪贴板", () => link.Run(new("pauseClipboard"))));
         }
-        Add(Label("本机授权",20));
-        Add(Label("发送至该设备或接收它的数据。勾选后还需开始共享。取消勾选即撤权。其他功能暂时只保存许可。"));
+        var advanced = new StackPanel();
+        Add(new Expander { Header = "高级 · 单向授权与核对", Content = advanced });
+        advanced.Children.Add(Label("发送至该设备或接收它的数据。勾选后还需开始共享。取消勾选即撤权。其他功能暂时只保存许可。"));
         foreach (var feature in s.Features)
         {
             var title = Label(feature);
@@ -240,14 +264,14 @@ sealed class Dashboard : Window
                 check.Click += (_,_) => link.Run(new(check.IsChecked == true ? "allow" : "deny",grant,id));
                 row.Children.Add(check);
             }
-            Add(row);
+            advanced.Children.Add(row);
         }
         if (s.Online == id && peer.Grants.Length > 0)
         {
             var checks = new WrapPanel();
             foreach (var grant in peer.Grants)
                 checks.Children.Add(ActionButton(grant, () => link.Run(new("check",grant,id))));
-            Add(new Expander { Header = "核对双方权限（仅检查）", Content = checks });
+            advanced.Children.Add(new Expander { Header = "核对双方权限（仅检查）", Content = checks });
         }
         Add(ActionButton("解除配对", () => {
             if (MessageBox.Show(this,"解除配对并清除该设备的所有本机授权？","DualDesk",MessageBoxButton.YesNo) == MessageBoxResult.Yes)

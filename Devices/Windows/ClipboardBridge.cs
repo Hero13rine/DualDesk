@@ -64,34 +64,64 @@ sealed class ClipboardBridge : IDisposable
             var item = Clipboard.GetDataObject();
             var types = item?.GetFormats(false) ?? [];
             if (!ClipboardFormats.TryClassify(types, out var image)) { Skip(); return; }
-            string direction = image ? "发送图片" : "发送文本";
-            if (!sessions.TryGetValue(direction, out var token)) { Skip(); return; }
-            byte[] data;
-            if (image)
+            if (image && sessions.TryGetValue("发送图片", out var imageToken))
             {
-                var source = Clipboard.GetImage();
-                if (source == null || !Valid(source)) { Skip(); return; }
-                var encoder = new PngBitmapEncoder();
-                encoder.Frames.Add(BitmapFrame.Create(source));
-                using var buffer = new MemoryStream();
-                encoder.Save(buffer);
-                if (buffer.Length > 4194304) { Skip(); return; }
-                data = buffer.ToArray();
+                var bytes = ReadImage(item!,types);
+                if (bytes != null)
+                {
+                    if (GetClipboardSequenceNumber() == count) link.Run(new("copy","发送图片",imageToken,bytes));
+                    return;
+                }
             }
-            else
+            bool textAvailable = ClipboardFormats.HasText(types);
+            if (textAvailable && sessions.TryGetValue("发送文本", out var textToken))
             {
                 var text = Clipboard.GetText(TextDataFormat.UnicodeText);
-                if (text.Length is 0 or > 262144 || text.Contains('\0')) { Skip(); return; }
-                data = Encoding.UTF8.GetBytes(text);
+                if (text.Length == 0) text = Clipboard.GetText(TextDataFormat.Text);
+                if (text.Length is > 0 and <= 262144 && !text.Contains('\0'))
+                {
+                    if (GetClipboardSequenceNumber() == count)
+                        link.Run(new("copy","发送文本",textToken,Encoding.UTF8.GetBytes(text)));
+                    return;
+                }
             }
-            if (GetClipboardSequenceNumber() == count) link.Run(new("copy",direction,token,data));
+            Skip(image && !sessions.ContainsKey("发送图片") ? "发送图片" :
+                textAvailable && !sessions.ContainsKey("发送文本") ? "发送文本" : "");
         }
         catch (Exception) { Skip(); }
     }
 
+    static byte[]? ReadImage(IDataObject item,string[] types)
+    {
+        foreach (bool png in new[]{true,false})
+        {
+            try
+            {
+                BitmapSource? source;
+                if (png)
+                {
+                    if (!types.Contains("PNG") || item.GetData("PNG",false) is not MemoryStream stream ||
+                        stream.Length > 16777216) continue;
+                    stream.Position = 0;
+                    source = new PngBitmapDecoder(stream,BitmapCreateOptions.IgnoreColorProfile,
+                        BitmapCacheOption.OnDemand).Frames[0];
+                }
+                else source = Clipboard.GetImage();
+                if (source == null || !Valid(source)) continue;
+                var encoder = new PngBitmapEncoder();
+                encoder.Frames.Add(BitmapFrame.Create(source));
+                using var buffer = new MemoryStream();
+                encoder.Save(buffer);
+                if (buffer.Length <= 4194304) return buffer.ToArray();
+            }
+            catch (Exception) { /* A second native representation may still work. */ }
+        }
+        return null;
+    }
+
     static bool Valid(BitmapSource source) => source.PixelWidth is > 0 and <= 8192 &&
         source.PixelHeight is > 0 and <= 8192 && source.PixelWidth * source.PixelHeight <= 16777216;
-    void Skip() => link.Run(new("skip"));
+    void Skip(string direction = "") => link.Run(new("skip",direction));
     void Begin(Transfer transfer) => dispatcher.InvokeAsync(() => {
         incomingBaseline = GetClipboardSequenceNumber();
     });

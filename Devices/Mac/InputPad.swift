@@ -1,11 +1,24 @@
 import SwiftUI
 import AppKit
 
+// Both capture paths use the same mapping, fixed for the entire input session.
+struct ShortcutMapping {
+    var windowsKey = false
+    func states(_ flags:CGEventFlags) -> [(Int,Bool)] {
+        [(16,flags.contains(.maskShift)),(17,flags.contains(.maskControl)),
+         (18,flags.contains(.maskAlternate)),(91,windowsKey && flags.contains(.maskCommand))]
+    }
+}
+
 struct InputPad: NSViewRepresentable {
     let store: Store
     let session: String
+    let extended: Bool
+    let windowsKey: Bool
     func makeNSView(context: Context) -> ControlSurface { ControlSurface() }
     func updateNSView(_ view: ControlSurface, context: Context) {
+        view.extended = extended
+        view.mapping = ShortcutMapping(windowsKey:windowsKey)
         view.bind(session) { store.send($0, $1, session) }
     }
     static func dismantleNSView(_ view: ControlSurface, coordinator: ()) { view.stop() }
@@ -18,7 +31,9 @@ final class ControlSurface: NSView {
     private var armed = false
     private var modifiers = Set<Int>()
     private var tracking: NSTrackingArea?
-    private var wheel = 0.0
+    var extended = false
+    var mapping = ShortcutMapping()
+    private var wheel = 0.0, horizontal = 0.0
     override var acceptsFirstResponder: Bool { true }
     override var isFlipped: Bool { true }
     override func draw(_ dirtyRect: NSRect) {
@@ -58,6 +73,7 @@ final class ControlSurface: NSView {
         armed = false
         modifiers.removeAll()
         wheel = 0
+        horizontal = 0
         output?("endInput","")
         output = nil
         needsDisplay = true
@@ -97,9 +113,20 @@ final class ControlSurface: NSView {
     override func mouseMoved(with e:NSEvent) { _ = position(e) }
     override func mouseDragged(with e:NSEvent) { _ = position(e) }
     override func rightMouseDragged(with e:NSEvent) { _ = position(e) }
+    private func extra(_ e:NSEvent,_ down:Bool) {
+        if extended, (2...4).contains(e.buttonNumber), position(e) { emit("button,\(e.buttonNumber+1),\(down ? 1 : 0)") }
+    }
+    override func otherMouseDown(with e:NSEvent) { extra(e,true) }
+    override func otherMouseUp(with e:NSEvent) { extra(e,false) }
+    override func otherMouseDragged(with e:NSEvent) { if extended { _ = position(e) } }
     override func scrollWheel(with e:NSEvent) {
         guard armed else { super.scrollWheel(with:e); return }
         guard position(e) else { return }
+        if extended {
+            horizontal -= e.scrollingDeltaX * (e.hasPreciseScrollingDeltas ? 4 : 120)
+            let dx = max(-1200,min(1200,Int(horizontal)))
+            if dx != 0 { emit("horizontal,\(dx),0"); horizontal -= Double(Int(horizontal)) }
+        }
         wheel += e.scrollingDeltaY * (e.hasPreciseScrollingDeltas ? 4 : 120)
         let delta = max(-1200,min(1200,Int(wheel)))
         if delta != 0 { emit("wheel,\(delta),0"); wheel -= Double(Int(wheel)) }
@@ -111,20 +138,37 @@ final class ControlSurface: NSView {
         32:85,33:219,34:73,35:80,36:13,37:76,38:74,39:222,40:75,41:186,
         42:220,43:188,44:191,45:78,46:77,47:190,48:9,49:32,50:192,51:8,
         117:46,123:37,124:39,125:40,126:38]
+    static let extraKeys: [UInt16:Int] = [
+        10:226, 52:13, 53:27, 71:144, 114:45, 115:36, 116:33, 119:35, 121:34,
+        122:112,120:113,99:114,118:115,96:116,97:117,98:118,100:119,101:120,109:121,
+        103:122,111:123,105:124,107:125,113:126,
+        82:96,83:97,84:98,85:99,86:100,87:101,88:102,89:103,91:104,92:105,
+        67:106,69:107,78:109,65:110,75:111,76:13,81:187]
+    static func key(_ code:UInt16, extended:Bool) -> Int? {
+        keys[code] ?? (extended ? extraKeys[code] : nil)
+    }
     override func flagsChanged(with e:NSEvent) {
         guard armed else { return }
-        for (flag,key) in [(NSEvent.ModifierFlags.shift,16),(.control,17),(.option,18)] {
-            let down = e.modifierFlags.contains(flag)
+        for (key,down) in mapping.states(CGEventFlags(rawValue:UInt64(e.modifierFlags.rawValue))) {
             if down == modifiers.contains(key) { continue }
             if down { modifiers.insert(key) } else { modifiers.remove(key) }
             emit("key,\(key),\(down ? 1 : 0)")
         }
     }
+    override func performKeyEquivalent(with e:NSEvent) -> Bool {
+        guard armed, window?.firstResponder === self, e.modifierFlags.contains(.command),
+              let key = Self.key(e.keyCode,extended:extended) else { return super.performKeyEquivalent(with:e) }
+        guard mapping.windowsKey else { return true }
+        flagsChanged(with:e)
+        emit("key,\(key),1")
+        emit("key,\(key),0")
+        return true
+    }
     override func keyDown(with e:NSEvent) {
         if e.keyCode == 53 { stop(); return }
-        if armed, !e.modifierFlags.contains(.command), let key = Self.keys[e.keyCode] { emit("key,\(key),1") }
+        if armed, mapping.windowsKey || !e.modifierFlags.contains(.command), let key = Self.key(e.keyCode,extended:extended) { emit("key,\(key),1") }
     }
     override func keyUp(with e:NSEvent) {
-        if armed, let key = Self.keys[e.keyCode] { emit("key,\(key),0") }
+        if armed, mapping.windowsKey || !e.modifierFlags.contains(.command), let key = Self.key(e.keyCode,extended:extended) { emit("key,\(key),0") }
     }
 }

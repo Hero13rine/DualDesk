@@ -119,12 +119,51 @@ final class SyntheticWindow: NSWindow {
             event.setIntegerValueField(.mouseEventDeltaY,value:0)
             return edgeControl.replay(type,event,display:local,remote:remote)
         }
-        precondition(!replay(.keyDown) && transcript.isEmpty)
+        event.flags = .maskCommand
+        precondition(!replay(.flagsChanged) && !replay(.mouseMoved,1) && !replay(.keyDown))
+        event.flags = []
+        precondition(!replay(.flagsChanged) && !replay(.keyDown) && transcript.isEmpty)
         precondition(replay(.mouseMoved,1) && transcript.first == "enter,0,0")
         event.type = .keyDown
         event.setIntegerValueField(.keyboardEventKeycode,value:0)
         precondition(replay(.keyDown) && transcript.last == "key,65,1")
         precondition(replay(.keyUp) && transcript.last == "key,65,0")
+        precondition(ControlSurface.key(122,extended:false) == nil)
+        for (code,vk) in [(49,32),(24,187),(30,221),(115,36),(116,33),(119,35),(121,34),(122,112),(111,123),(82,96),(76,13)] {
+            event.setIntegerValueField(.keyboardEventKeycode,value:Int64(code))
+            precondition(replay(.keyDown) && transcript.last == "key,\(vk),1")
+            precondition(replay(.keyUp) && transcript.last == "key,\(vk),0")
+        }
+        for flag in [CGEventFlags.maskCommand,.maskControl] {
+            event.flags = flag
+            precondition(replay(.flagsChanged))
+            event.setIntegerValueField(.keyboardEventKeycode,value:8)
+            precondition(replay(.keyDown) && replay(.keyUp))
+            event.flags = []
+            precondition(replay(.flagsChanged))
+            let vk = flag == .maskCommand ? 91 : 17
+            precondition(transcript.suffix(4) == ["key,\(vk),1","key,67,1","key,67,0","key,\(vk),0"])
+        }
+        func pressed(_ mode:ShortcutMapping,_ flags:CGEventFlags) -> [Int] {
+            mode.states(flags).filter { $0.1 }.map { $0.0 }
+        }
+        precondition(pressed(ShortcutMapping(),.maskCommand).isEmpty)
+        precondition(pressed(ShortcutMapping(windowsKey:true),[.maskControl,.maskCommand]) == [17,91])
+        event.type = .scrollWheel
+        event.setIntegerValueField(.scrollWheelEventDeltaAxis1,value:-1)
+        event.setIntegerValueField(.scrollWheelEventDeltaAxis2,value:-1)
+        precondition(edgeControl.replay(.scrollWheel,event,display:local,remote:remote))
+        precondition(transcript.suffix(2) == ["wheel,-120,0","horizontal,120,0"])
+        print("PASS extended keys, legacy gating, Command/Ctrl+C and two-axis wheel")
+        event.flags = .maskCommand
+        precondition(replay(.flagsChanged) && transcript.last == "key,91,1")
+        event.setIntegerValueField(.keyboardEventKeycode,value:9)
+        precondition(replay(.keyDown) && replay(.mouseMoved,-10))
+        event.flags = []
+        precondition(replay(.flagsChanged) && replay(.mouseMoved,-10))
+        precondition(replay(.keyUp) && transcript.last == "key,86,0")
+        precondition(!transcript.contains("leave,0,0"))
+        print("PASS native Mac shortcut untouched and held Windows shortcut cannot cross back")
         precondition(replay(.leftMouseDown) && replay(.leftMouseDragged,-10) && transcript.last!.hasPrefix("move,"))
         precondition(replay(.leftMouseUp) && !replay(.mouseMoved,-1) && transcript.last == "leave,0,0")
         precondition(event.location == CGPoint(x:-12,y:200))
@@ -134,7 +173,11 @@ final class SyntheticWindow: NSWindow {
         precondition(!replay(.keyDown) && replay(.mouseMoved,1))
         event.type = .keyDown
         event.setIntegerValueField(.keyboardEventKeycode,value:53)
+        precondition(replay(.keyDown) && transcript.last == "key,27,1")
+        precondition(replay(.keyUp) && transcript.last == "key,27,0")
+        event.flags = [.maskControl,.maskAlternate]
         precondition(replay(.keyDown) && transcript.last == "endInput")
+        event.flags = []
         for reason in [CGEventType.tapDisabledByTimeout,.tapDisabledByUserInput] {
             precondition(replay(.mouseMoved,1))
             let oldCount = transcript.count
@@ -216,6 +259,44 @@ final class SyntheticWindow: NSWindow {
         place("local-during-receive")
         bridge.receive(Incoming(Direction:"接收图片",Session:"four",Data:testImage))
         precondition(board.string(forType:.string) == "local-during-receive")
+        bridge.update(["发送文本":"test"])
+        let browser = NSPasteboardItem()
+        browser.setString("browser",forType:.string)
+        for name in ["dev.example.unknown-editor-data","public.html","org.chromium.internal.source-rfh-token","org.chromium.source-url"] {
+            browser.setString("ignored",forType:.init(name))
+        }
+        board.clearContents()
+        board.writeObjects([browser])
+        bridge.poll()
+        precondition(outgoing.removeLast() == Data("browser".utf8))
+        let mixed = NSPasteboardItem()
+        mixed.setData(testImage,forType:.png)
+        mixed.setString("portable",forType:.string)
+        mixed.setString("private",forType:.init("com.example.editor"))
+        board.clearContents()
+        board.writeObjects([mixed])
+        bridge.poll()
+        precondition(outgoing.removeLast() == Data("portable".utf8))
+        bridge.update(["发送图片":"image"])
+        let dual = NSPasteboardItem()
+        dual.setData(Data([0]),forType:.png)
+        dual.setData(pixel.tiffRepresentation!,forType:.tiff)
+        dual.setString("private",forType:.init("dev.app.extension"))
+        board.clearContents()
+        board.writeObjects([dual])
+        bridge.poll()
+        precondition(NSBitmapImageRep(data:outgoing.removeLast())?.pixelsWide == 3)
+        bridge.update(["发送文本":"text"])
+        for type in ["public.file-url","org.nspasteboard.TransientType","com.example.password"] {
+            let entry = NSPasteboardItem()
+            entry.setString("never send",forType:.string)
+            entry.setString("file:///synthetic",forType:.init(type))
+            board.clearContents()
+            board.writeObjects([entry])
+            bridge.poll()
+        }
+        precondition(skipped == 4 && outgoing.count == 4)
+        print("PASS editor metadata, mixed text, invalid PNG to TIFF fallback, file and private markers")
         bridge.update([:])
         place("after")
         bridge.poll()
@@ -246,7 +327,7 @@ final class SyntheticWindow: NSWindow {
                 Status: connected ? "剪贴板已启用，仅同步新复制的内容" : dark ? "请在两端核对全部字符，一致后分别确认" : "选择添加设备，在两台电脑上打开添加页",
                 Online:connected ? peer.Id : "", Remaining:dark ? 75 : 0, Candidates:[], Code: dark ? "A0BCDE1234" : "",
                 Pending:"Desktop · 1234567890", Ticket:"", Selected:"", Peers:connected ? [peer] : [], Features:["文本","图片","文件","音频","窗口画面","屏幕画面","键鼠输入","显示交接"],
-                Clipboard:connected,Wanted:connected ? ["接收文本"] : [],Sharing:connected ? ["接收文本":"test"] : [:], InputAvailable:connected, InputWanted:connected, InputSession:connected ? "sample" : "",Edge:page == 3 ? "right" : "")
+                Clipboard:connected,Wanted:connected ? ["接收文本"] : [],Sharing:connected ? ["接收文本":"test"] : [:], InputAvailable:connected, ExtendedInput:connected, WindowsKey:connected, InputWanted:connected, InputSession:connected ? "sample" : "",Edge:page == 3 ? "right" : "")
             let view = NSHostingView(rootView: Home(store:store, d:data).background(Color(nsColor:.windowBackgroundColor)).environment(\.colorScheme,dark ? .dark : .light))
             window.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
             window.contentView = view

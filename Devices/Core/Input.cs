@@ -9,11 +9,11 @@ public readonly record struct Stroke(string Kind, int X, int Y = 0)
     public bool Valid => Kind switch {
         "enter" or "leave" => X == 0 && Y == 0,
         "move" => X is >= 0 and <= 65535 && Y is >= 0 and <= 65535,
-        "wheel" => X is >= -1200 and <= 1200 && Y == 0,
-        "button" => X is 1 or 2 && Y is 0 or 1,
-        "key" => Y is 0 or 1 && X is 8 or 9 or 13 or 16 or 17 or 18 or 32 or
-            >= 37 and <= 40 or 46 or >= 48 and <= 57 or >= 65 and <= 90 or
-            >= 186 and <= 192 or >= 219 and <= 222,
+        "wheel" or "horizontal" => X is >= -1200 and <= 1200 && Y == 0,
+        "button" => X is >= 1 and <= 5 && Y is 0 or 1,
+        "key" => Y is 0 or 1 && X is 8 or 9 or 13 or 16 or 17 or 18 or 20 or 27 or >= 32 and <= 40 or
+            45 or 46 or >= 48 and <= 57 or >= 65 and <= 91 or
+            >= 96 and <= 107 or >= 109 and <= 126 or 144 or 226 or >= 186 and <= 192 or >= 219 and <= 222,
         _ => false
     };
 }
@@ -25,7 +25,7 @@ public sealed class InputSink(Func<Stroke,bool> inject)
     public bool Apply(Stroke s)
     {
         if (!s.Valid || s.Kind is "enter" or "leave") return false;
-        if (s.Kind is "move" or "wheel") return inject(s);
+        if (s.Kind is "move" or "wheel" or "horizontal") return inject(s);
         var down = s with { Y = 1 };
         if (s.Y == 0 && !held.Contains(down)) return true;
         if (!inject(s)) return false;
@@ -47,7 +47,7 @@ public sealed partial class Link
     readonly List<Stroke> strokes = new();
     readonly InputSink? sink;
     readonly string role;
-    bool inputAvailable;
+    bool inputAvailable, extendedInput, windowsKey;
     string intent = "", session = "";
     long lastPulse;
     bool releasePending;
@@ -101,7 +101,11 @@ public sealed partial class Link
         lock (gate)
         {
             if (client != active) return;
-            bool changed = inputAvailable != pair;
+            bool extended = pair && remote.V >= 2;
+            bool win = pair && remote.V >= 3;
+            bool changed = inputAvailable != pair || extendedInput != extended || windowsKey != win;
+            windowsKey = win;
+            extendedInput = extended;
             inputAvailable = pair;
             if (intent != "" && intent == local.N)
             {

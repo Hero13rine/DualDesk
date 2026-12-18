@@ -85,9 +85,12 @@ final class EdgeControl {
     private var size = CGSize.zero
     private var displays: [CGRect] = []
     private var crossing: Crossing?
-    private var motion, controls: CFMachPort?
+    private var motion, controls, keyboard: CFMachPort?
     private var timer: Timer?
     private var modifiers = Set<Int>()
+    private var pressed = Set<UInt16>()
+    private var extended = false
+    private var mapping = ShortcutMapping()
     private var buttons = Set<Int>()
     private let cursor = LocalCursor()
     private var lastToken = ""
@@ -104,9 +107,9 @@ final class EdgeControl {
         }
         return nil
     }
-    private func tap(_ types: [CGEventType]) -> CFMachPort? {
+    private func tap(_ types: [CGEventType], at location:CGEventTapLocation = .cgSessionEventTap) -> CFMachPort? {
         let mask = types.reduce(CGEventMask(0)) { $0 | (1 << $1.rawValue) }
-        guard let port = CGEvent.tapCreate(tap:.cgSessionEventTap,place:.headInsertEventTap,
+        guard let port = CGEvent.tapCreate(tap:location,place:.headInsertEventTap,
             options:.defaultTap,eventsOfInterest:mask,callback:{ _,type,event,ref in
                 guard let ref else { return Unmanaged.passUnretained(event) }
                 let owner = Unmanaged<EdgeControl>.fromOpaque(ref).takeUnretainedValue()
@@ -122,6 +125,8 @@ final class EdgeControl {
         lastToken = s.InputSession
         stop()
         guard let side = ScreenEdge(rawValue:s.Edge) else { return }
+        extended = s.ExtendedInput
+        mapping = ShortcutMapping(windowsKey:s.WindowsKey)
         session = s.InputSession
         self.side = side
         if let problem = Self.permissionProblem(prompt:false) { cancel(problem); return }
@@ -133,11 +138,15 @@ final class EdgeControl {
         motion = tap([.mouseMoved])
         controls = tap([.leftMouseDown,.leftMouseUp,.rightMouseDown,.rightMouseUp,.leftMouseDragged,
                         .rightMouseDragged,.otherMouseDown,.otherMouseUp,.otherMouseDragged,
-                        .scrollWheel,.keyDown,.keyUp,.flagsChanged])
-        guard motion != nil, let controls, !displays.isEmpty, size.width >= 64, size.height >= 64 else {
+                        .scrollWheel])
+        // Suppress physical key events before macOS resolves local shortcuts.
+        // Leave mouse handling at session level to retain accelerated coordinates.
+        keyboard = tap([.keyDown,.keyUp,.flagsChanged],at:.cghidEventTap)
+        guard motion != nil, let controls, let keyboard, !displays.isEmpty, size.width >= 64, size.height >= 64 else {
             cancel("无法启用跨屏，请检查辅助功能权限和屏幕布局。"); return
         }
         CGEvent.tapEnable(tap:controls,enable:false)
+        CGEvent.tapEnable(tap:keyboard,enable:false)
         lastPulse = ProcessInfo.processInfo.systemUptime
         let heartbeat = Timer(timeInterval:0.2,repeats:true) { [weak self] _ in self?.pulse() }
         timer = heartbeat
@@ -146,7 +155,7 @@ final class EdgeControl {
     private func pulse() {
         let now = ProcessInfo.processInfo.systemUptime
         guard now-lastPulse < 1, let motion, CGEvent.tapIsEnabled(tap:motion),
-              let controls, crossing == nil || CGEvent.tapIsEnabled(tap:controls),
+              let controls, let keyboard, crossing == nil || (CGEvent.tapIsEnabled(tap:controls) && CGEvent.tapIsEnabled(tap:keyboard)),
               !IsSecureEventInputEnabled(), !Self.deskflow else { cancel("跨屏被中断或检测到 Deskflow，已交还本机。"); return }
         if crossing == nil { cursor.restore() }
         lastPulse = now
@@ -154,6 +163,7 @@ final class EdgeControl {
     }
     private func emit(_ value:String) { send?("input",value,session) }
     private func restore(returnEvent: CGEvent? = nil) {
+        if let keyboard { CGEvent.tapEnable(tap:keyboard,enable:false) }
         if let controls { CGEvent.tapEnable(tap:controls,enable:false) }
         if let crossing {
             // Changing only the event does not update the hardware cursor origin.
@@ -170,6 +180,7 @@ final class EdgeControl {
         }
         cursor.restore()
         crossing = nil
+        pressed.removeAll()
         modifiers.removeAll()
         buttons.removeAll()
     }
@@ -177,10 +188,11 @@ final class EdgeControl {
         timer?.invalidate()
         timer = nil
         restore()
-        for port in [motion,controls].compactMap({$0}) { CFMachPortInvalidate(port) }
+        for port in [motion,controls,keyboard].compactMap({$0}) { CFMachPortInvalidate(port) }
         origin = nil
         motion = nil
         controls = nil
+        keyboard = nil
         session = ""
     }
     private func cancel(_ message:String) {
@@ -192,7 +204,7 @@ final class EdgeControl {
     #if TRIAL
     // No system taps or pointer changes in an isolated replay.
     func replay(_ type:CGEventType, _ e:CGEvent, display:CGRect, remote:CGSize) -> Bool {
-        if session.isEmpty { session = "synthetic"; displays = [display]; size = remote }
+        if session.isEmpty { session = "synthetic"; extended = true; mapping = ShortcutMapping(windowsKey:true); displays = [display]; size = remote }
         return handle(type,e)
     }
     #endif
@@ -204,7 +216,8 @@ final class EdgeControl {
             // loss of control during a crossing must always restore local input.
             if type == .tapDisabledByUserInput, crossing == nil,
                let motion, CGEvent.tapIsEnabled(tap:motion),
-               let controls, !CGEvent.tapIsEnabled(tap:controls) { return false }
+               let controls, let keyboard, !CGEvent.tapIsEnabled(tap:controls),
+               !CGEvent.tapIsEnabled(tap:keyboard) { return false }
             cancel("系统暂停了输入监听，已停止跨屏。"); return false
         }
         if type == .mouseMoved, let origin {
@@ -217,9 +230,14 @@ final class EdgeControl {
                   e.flags.intersection([.maskShift,.maskControl,.maskAlternate,.maskCommand]).isEmpty,
                   let entry = side.entrance(e.location,delta,displays:displays,remote:size) else { return false }
             if let controls {
-                guard NSEvent.pressedMouseButtons == 0, !IsSecureEventInputEnabled() else { return false }
+                // A key-down handled on Mac must also finish on Mac. Only
+                // sample held state at a candidate entry, never log local keys.
+                guard let keyboard, NSEvent.pressedMouseButtons == 0, !IsSecureEventInputEnabled(),
+                      !(0...127).contains(where: { $0 != 57 && CGEventSource.keyState(.combinedSessionState,key:CGKeyCode($0)) })
+                      else { return false }
+                CGEvent.tapEnable(tap:keyboard,enable:true)
                 CGEvent.tapEnable(tap:controls,enable:true)
-                guard CGEvent.tapIsEnabled(tap:controls) else { cancel("无法接管，已停止跨屏。"); return false }
+                guard CGEvent.tapIsEnabled(tap:controls), CGEvent.tapIsEnabled(tap:keyboard) else { cancel("无法接管，已停止跨屏。"); return false }
                 cursor.hide()
             }
             crossing = entry
@@ -228,8 +246,12 @@ final class EdgeControl {
             return true
         }
         switch type {
-        case .mouseMoved,.leftMouseDragged,.rightMouseDragged:
-            let back = route.move(delta,dragging:!buttons.isEmpty)
+        case .mouseMoved,.leftMouseDragged,.rightMouseDragged,.otherMouseDragged:
+            // Finish shortcuts and auto-repeat on the desktop that received
+            // the initial press. Emergency stop and disconnect remain immediate.
+            let held = !buttons.isEmpty || !modifiers.isEmpty || !pressed.isEmpty ||
+                !e.flags.intersection([.maskShift,.maskControl,.maskAlternate,.maskCommand]).isEmpty
+            let back = route.move(delta,dragging:held)
             crossing = route
             if back {
                 emit("leave,0,0")
@@ -237,26 +259,40 @@ final class EdgeControl {
                 return false // Deliver the redirected move to the local application.
             }
             emit(route.position)
-        case .leftMouseDown,.rightMouseDown,.leftMouseUp,.rightMouseUp:
-            let button = type == .leftMouseDown || type == .leftMouseUp ? 1 : 2
-            let down = type == .leftMouseDown || type == .rightMouseDown
+        case .leftMouseDown,.rightMouseDown,.leftMouseUp,.rightMouseUp,.otherMouseDown,.otherMouseUp:
+            let other = type == .otherMouseDown || type == .otherMouseUp
+            let button = other ? Int(e.getIntegerValueField(.mouseEventButtonNumber))+1 :
+                (type == .leftMouseDown || type == .leftMouseUp ? 1 : 2)
+            guard !other || extended && (3...5).contains(button) else { return true }
+            let down = type == .leftMouseDown || type == .rightMouseDown || type == .otherMouseDown
             if down { buttons.insert(button) } else { buttons.remove(button) }
             emit("button,\(button),\(down ? 1 : 0)")
         case .scrollWheel:
             let precise = e.getIntegerValueField(.scrollWheelEventIsContinuous) != 0
             let ticks = precise ? e.getIntegerValueField(.scrollWheelEventPointDeltaAxis1)*4 : e.getIntegerValueField(.scrollWheelEventDeltaAxis1)*120
             if ticks != 0 { emit("wheel,\(max(-1200,min(1200,ticks))),0") }
+            if extended {
+                let dx = precise ? e.getIntegerValueField(.scrollWheelEventPointDeltaAxis2)*4 : e.getIntegerValueField(.scrollWheelEventDeltaAxis2)*120
+                if dx != 0 { emit("horizontal,\(max(-1200,min(1200,-dx))),0") }
+            }
         case .flagsChanged:
-            for (flag,key) in [(CGEventFlags.maskShift,16),([.maskControl,.maskCommand],17),(.maskAlternate,18)] {
-                let down = !e.flags.intersection(flag).isEmpty
+            if extended && e.getIntegerValueField(.keyboardEventKeycode) == 57 {
+                emit("key,20,1"); emit("key,20,0")
+            }
+            for (key,down) in mapping.states(e.flags) {
                 if down == modifiers.contains(key) { continue }
                 if down { modifiers.insert(key) } else { modifiers.remove(key) }
                 emit("key,\(key),\(down ? 1 : 0)")
             }
         case .keyDown,.keyUp:
             let code = UInt16(truncatingIfNeeded:e.getIntegerValueField(.keyboardEventKeycode))
-            if code == 53 { cancel("已退出跨屏。") }
-            else if let key = ControlSurface.keys[code] { emit("key,\(key),\(type == .keyDown ? 1 : 0)") }
+            if type == .keyDown { pressed.insert(code) } else { pressed.remove(code) }
+            if code == 53 && (!extended || e.flags.contains([.maskControl,.maskAlternate])) { cancel("已退出跨屏。") }
+            else if let key = ControlSurface.key(code,extended:extended) {
+                if type == .keyUp || mapping.windowsKey || !e.flags.contains(.maskCommand) {
+                    emit("key,\(key),\(type == .keyDown ? 1 : 0)")
+                }
+            }
         default: break
         }
         return true

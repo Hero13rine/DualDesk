@@ -20,7 +20,7 @@ public sealed partial class Link
     void ResetSharing()
     {
         EndInput();
-        inputAvailable = false;
+        inputAvailable = extendedInput = windowsKey = false;
         wanted.Clear();
         sharing.Clear();
         queued = null;
@@ -44,11 +44,15 @@ public sealed partial class Link
         queued = null;
         clock++;
         if (cmd.Data is { Length: > 0 } bytes && bytes.Length <= Limit(cmd.Value))
+        {
             queued = new(cmd.Value, key, bytes);
+            if (status.StartsWith("已跳过") || status.Contains("未同步，请在两端"))
+                status = "剪贴板共享中";
+        }
         else status = "已跳过不支持的格式或超限内容";
     }
 
-    record Offer(Dictionary<string,string> Wants, long Clock, string Direction, string Key, int Length, string? R, string? N, string? E, int W, int H);
+    record Offer(Dictionary<string,string> Wants, long Clock, string Direction, string Key, int Length, string? R, string? N, string? E, int W, int H, int V = 0);
 
     async Task ShareRound(TcpClient client, Wire wire, CancellationToken ct)
     {
@@ -60,7 +64,7 @@ public sealed partial class Link
             sent = queued;
             queued = null;
             var size = intent != "" ? sink?.Desktop?.Invoke() ?? default : default;
-            local = new(new(wanted), clock, sent?.Direction ?? "", sent?.Session ?? "", sent?.Data.Length ?? 0, role, intent, edge, size.Width, size.Height);
+            local = new(new(wanted), clock, sent?.Direction ?? "", sent?.Session ?? "", sent?.Data.Length ?? 0, role, intent, edge, size.Width, size.Height, 3);
         }
         var header = await wire.Exchange(JsonSerializer.Serialize(local), ct);
         var remote = JsonSerializer.Deserialize<Offer>(header) ?? throw new InvalidDataException();

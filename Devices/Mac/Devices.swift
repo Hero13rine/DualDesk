@@ -20,14 +20,25 @@ struct StateData: Decodable {
     var Wanted: [String] = []
     var Sharing: [String:String] = [:]
     var InputAvailable = false
+    var ExtendedInput = false
+    var WindowsKey = false
     var InputWanted = false
     var InputSession = ""
     var Edge = ""
     var DesktopWidth = 0
     var DesktopHeight = 0
+    var clipboardStatus: String {
+        if Wanted.isEmpty { return "两端开启后，同步新复制的内容。" }
+        if Sharing.isEmpty { return "等待另一台电脑开启同步" }
+        let active = ["文本","图片"].compactMap { kind -> String? in
+            let send = Sharing["发送" + kind] != nil, receive = Sharing["接收" + kind] != nil
+            return send && receive ? "双向同步" + kind : send ? "发送" + kind : receive ? "接收" + kind : nil
+        }.joined(separator:"、")
+        return active + (Sharing.count < Wanted.count ? " · 其余项目等待对方开启" : "")
+    }
     var summary: String {
         guard let p = Peers.first(where: { $0.Id == Online }) else { return "未连接 · 暂无共享" }
-        var items = Sharing.keys.sorted()
+        var items = Wanted.isEmpty ? [] : [clipboardStatus]
         if InputWanted { items.append(InputSession.isEmpty ? "等待键鼠" : Edge.isEmpty ? "键鼠控制区已就绪" : "边缘跨屏已开启") }
         return p.title + " · 已连接 · " + (items.isEmpty ? "暂无共享" : items.joined(separator:"、"))
     }
@@ -300,13 +311,13 @@ struct Home: View {
                 HStack {
                     Label("键鼠控制",systemImage:"keyboard").font(.title3.bold())
                     Spacer()
-                    Button(d.InputWanted ? (d.InputSession.isEmpty ? "取消等待" : "停止控制") : "开始发送键鼠") {
+                    Button(d.InputWanted ? (d.InputSession.isEmpty ? "取消等待" : "停止控制") : "开启键鼠共享") {
                         store.edgeNotice = ""
                         if d.InputWanted { store.send("endInput") }
-                        else if fields.inputMode.isEmpty { store.send("startInput","",p.Id) }
+                        else if fields.inputMode.isEmpty { store.send("enableInput","",p.Id) }
                         else if let problem = EdgeControl.permissionProblem(prompt:true) { store.edgeNotice = problem }
-                        else { store.send("startEdge",fields.inputMode,p.Id) }
-                    }.disabled(!p.Grants.contains("发送键鼠输入"))
+                        else { store.send("enableInput",fields.inputMode,p.Id) }
+                    }
                 }
                 if !d.InputWanted {
                     Picker("控制方式",selection:$fields.inputMode) {
@@ -316,14 +327,17 @@ struct Home: View {
                         }
                     }
                 }
+                Text(d.WindowsKey ? "控制 Windows 时，⌘ 对应 Win，Control 对应 Ctrl，Option 对应 Alt。松开按键再跨屏。" :
+                    "接收端需更新才能使用 Win 键。Control 对应 Ctrl，⌘ 组合键暂停转发。")
+                    .foregroundStyle(.secondary)
                 if let side = ScreenEdge(rawValue:d.InputWanted ? d.Edge : fields.inputMode) {
-                    Text("请先退出 Deskflow。移到 Mac 最" + side.title + "侧进入 Windows，沿原路移回。跨屏时键盘也会切换，按 Esc 停止。关闭面板后仍可跨屏。")
+                    Text("请先退出 Deskflow。移到 Mac 最" + side.title + "侧进入 Windows，沿原路移回。跨屏时键盘也会切换，按 \(d.ExtendedInput ? "Control + Option + Esc" : "Esc") 停止。关闭面板后仍可跨屏。")
                 } else {
                     Text("先暂停其他键鼠共享工具。请看对方屏幕操作，控制区对应整个 Windows 桌面。").foregroundStyle(.secondary)
                 }
                 if !store.edgeNotice.isEmpty { Text(store.edgeNotice).foregroundStyle(.orange) }
                 if !d.InputSession.isEmpty && d.Edge.isEmpty {
-                    InputPad(store:store,session:d.InputSession).frame(height:200)
+                    InputPad(store:store,session:d.InputSession,extended:d.ExtendedInput,windowsKey:d.WindowsKey).frame(height:200)
                 }
             }.padding(16).background(.blue.opacity(0.06),in:RoundedRectangle(cornerRadius:14))
         }
@@ -334,39 +348,50 @@ struct Home: View {
                     Spacer()
                     if !d.Wanted.isEmpty { Button("停止剪贴板") { store.send("pauseClipboard") } }
                 }
-                Text("仅同步开始后新复制的内容，接收会覆盖本机剪贴板。请在对方开启对应方向。敏感标记无法识别所有密码。").foregroundStyle(.secondary)
-                ForEach(["文本","图片"],id:\.self) { kind in
+                Text(d.clipboardStatus).foregroundStyle(.secondary)
+                if d.Wanted.count < 4 {
                     HStack {
-                        ForEach(["发送","接收"],id:\.self) { direction in
-                            let grant = direction + kind
-                            let on = d.Wanted.contains(grant)
-                            let label = d.Sharing[grant] != nil ? "停止" : (on ? "取消等待 · " : "开始")
-                            Button(label + grant) { store.send(on ? "pause":"share",grant,p.Id) }
-                                .disabled(!p.Grants.contains(grant)).frame(maxWidth:.infinity)
+                        Button("双向同步文本和图片") { store.send("sync","全部",p.Id) }.buttonStyle(.borderedProminent)
+                        if !d.Wanted.contains("发送文本") || !d.Wanted.contains("接收文本") {
+                            Button("双向同步文本") { store.send("sync","文本",p.Id) }
+                        }
+                    }
+                }
+                DisclosureGroup("单向共享") {
+                    ForEach(["文本","图片"],id:\.self) { kind in
+                        HStack {
+                            ForEach(["发送","接收"],id:\.self) { direction in
+                                let grant = direction + kind
+                                let on = d.Wanted.contains(grant)
+                                let label = d.Sharing[grant] != nil ? "停止" : (on ? "取消等待 · " : "开始")
+                                Button(label + grant) { store.send(on ? "pause":"share",grant,p.Id) }
+                                    .disabled(!p.Grants.contains(grant)).frame(maxWidth:.infinity)
+                            }
                         }
                     }
                 }
             }.padding(16).background(.blue.opacity(0.08),in:RoundedRectangle(cornerRadius:14))
         }
-        Text("本机授权").font(.title3.bold())
-        Text("发送至 \(p.title) 或接收该设备的数据。勾选后还需开始共享。取消勾选即撤权。其他功能暂时只保存许可。").foregroundStyle(.secondary)
-        Grid(alignment:.leading,horizontalSpacing:30,verticalSpacing:12) {
-            ForEach(d.Features,id:\.self) { feature in
-                GridRow {
-                    Text(feature).frame(minWidth:120,alignment:.leading)
-                    ForEach(["发送","接收"],id:\.self) { direction in
-                        Toggle(direction,isOn:Binding(get:{ p.Grants.contains(direction + feature) },
-                            set:{ store.send($0 ? "allow":"deny",direction + feature,p.Id) }))
+        DisclosureGroup("高级 · 单向授权与核对") {
+            Text("发送至 \(p.title) 或接收该设备的数据。勾选后还需开始共享。取消勾选即撤权。其他功能暂时只保存许可。").foregroundStyle(.secondary)
+            Grid(alignment:.leading,horizontalSpacing:30,verticalSpacing:12) {
+                ForEach(d.Features,id:\.self) { feature in
+                    GridRow {
+                        Text(feature).frame(minWidth:120,alignment:.leading)
+                        ForEach(["发送","接收"],id:\.self) { direction in
+                            Toggle(direction,isOn:Binding(get:{ p.Grants.contains(direction + feature) },
+                                set:{ store.send($0 ? "allow":"deny",direction + feature,p.Id) }))
+                        }
                     }
                 }
             }
-        }
-        if d.Online == p.Id && !p.Grants.isEmpty {
-            Menu("核对双方权限（仅检查）") {
-                ForEach(p.Grants,id:\.self) { grant in
-                    Button(grant) { store.send("check",grant,p.Id) }
-                }
-            }.fixedSize()
+            if d.Online == p.Id && !p.Grants.isEmpty {
+                Menu("核对双方权限（仅检查）") {
+                    ForEach(p.Grants,id:\.self) { grant in
+                        Button(grant) { store.send("check",grant,p.Id) }
+                    }
+                }.fixedSize()
+            }
         }
         Button("解除配对",role:.destructive) { fields.remove = true }
             .confirmationDialog("解除配对并清除本机授权？",isPresented:$fields.remove) {

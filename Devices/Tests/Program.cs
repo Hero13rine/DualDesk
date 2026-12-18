@@ -4,17 +4,21 @@ using System.Net;
 string[] wpfImage = ["Bitmap","System.Drawing.Bitmap","System.Windows.Media.Imaging.BitmapSource"];
 if (!ClipboardFormats.TryClassify(wpfImage, out var isImage) || !isImage ||
     ClipboardFormats.TryClassify(wpfImage[1..], out _) ||
-    ClipboardFormats.TryClassify(["UnicodeText",wpfImage[1]], out _) ||
+    !ClipboardFormats.TryClassify(["UnicodeText",wpfImage[1]], out _) ||
+    ClipboardFormats.TryClassify(["PrivateEditorOnly"],out _) ||
+    ClipboardFormats.TryClassify(["UnicodeText","FileGroupDescriptorW"],out _) ||
+    ClipboardFormats.TryClassify(["UnicodeText","PasswordManager"],out _) ||
+    !ClipboardFormats.TryClassify(["UnicodeText","Vendor.unknown","HTML Format"],out _) ||
     ClipboardFormats.TryClassify([..wpfImage,"ExcludeClipboardContentFromMonitorProcessing"], out _) ||
     ClipboardFormats.TryClassify([..wpfImage,"FileDrop"], out _) ||
-    ClipboardFormats.TryClassify([..wpfImage,"Unknown"], out _) ||
+    !ClipboardFormats.TryClassify([..wpfImage,"Unknown"], out _) ||
     !ClipboardFormats.TryClassify(["UnicodeText","Locale"],out var textIsImage) || textIsImage)
     throw new Exception("Windows clipboard format regression");
 Console.WriteLine("PASS Windows WPF bitmap aliases, standalone aliases, unknown, file and sensitive formats");
 
 int injections = 0;
 var retry = new InputSink(_ => ++injections != 2);
-if (retry.Apply(new("key",27,1)) || retry.Apply(new("move",-1)) ||
+if (!new Stroke("key",91,1).Valid || retry.Apply(new("key",255,1)) || retry.Apply(new("move",-1)) ||
     !retry.Apply(new("button",2)) || !retry.Apply(new("key",65,1)) ||
     retry.Release() || !retry.Release() || !retry.Release() || injections != 3)
     throw new Exception("input validation, unmatched up or release retry");
@@ -144,8 +148,23 @@ try
     await Until(() => a.View().InputAvailable && b.View().InputAvailable,"input negotiation");
     a.Run(new("startInput","",bid));
     if (a.View().InputWanted) throw new Exception("missing input grant");
-    a.Run(new("allow","发送键鼠输入",bid));
-    b.Run(new("allow","接收键鼠输入",aid));
+    a.Run(new("sync","全部",bid));
+    b.Run(new("sync","文本",aid));
+    await Until(()=>a.View().Sharing.Count==2 && b.View().Sharing.Count==2,"quick text only");
+    b.Run(new("sync","全部",aid));
+    await Until(()=>a.View().Sharing.Count==4 && b.View().Sharing.Count==4,"quick full clipboard");
+    a.Run(new("enableInput","right",bid));
+    b.Run(RemoteInput.Toggle(b.View()));
+    await Until(()=>a.View().ExtendedInput && b.View().WindowsKey && a.View().WindowsKey && a.View().InputSession!="","quick edge start");
+    foreach(var stroke in new[]{"enter,0,0","key,17,1","key,67,1","key,67,0","key,17,0","key,112,1","key,112,0",
+        "button,3,1","move,500,600","horizontal,120,0","leave,0,0"})
+        a.Run(new("input",stroke,a.View().InputSession));
+    await Until(()=>events.Count==10 && events.Last()==new Stroke("button",3),"shortcut, function, horizontal and middle drag release");
+    events.Clear();
+    a.Run(new("endInput"));
+    await Until(()=>!b.View().InputWanted && b.View().Sharing.Count==4,"keyboard stop preserves clipboard");
+    a.Run(new("pauseClipboard"));
+    await Until(()=>b.View().Sharing.Count==0,"quick sync stop");
     b.Run(RemoteInput.Toggle(b.View()));
     if (!b.View().InputWanted) throw new Exception("Windows wait button");
     b.Run(RemoteInput.Toggle(b.View()));
