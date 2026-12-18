@@ -13,3 +13,6 @@ Tests/Peer/obj/
 *.pair
 *.der
 network.json
+
+Devices/**/bin/
+Devices/**/obj/

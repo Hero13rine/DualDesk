@@ -1,0 +1,174 @@
+using Devices;
+using System.Net;
+
+string[] wpfImage = ["Bitmap","System.Drawing.Bitmap","System.Windows.Media.Imaging.BitmapSource"];
+if (!ClipboardFormats.TryClassify(wpfImage, out var isImage) || !isImage ||
+    ClipboardFormats.TryClassify(wpfImage[1..], out _) ||
+    ClipboardFormats.TryClassify(["UnicodeText",wpfImage[1]], out _) ||
+    ClipboardFormats.TryClassify([..wpfImage,"ExcludeClipboardContentFromMonitorProcessing"], out _) ||
+    ClipboardFormats.TryClassify([..wpfImage,"FileDrop"], out _) ||
+    ClipboardFormats.TryClassify([..wpfImage,"Unknown"], out _) ||
+    !ClipboardFormats.TryClassify(["UnicodeText","Locale"],out var textIsImage) || textIsImage)
+    throw new Exception("Windows clipboard format regression");
+Console.WriteLine("PASS Windows WPF bitmap aliases, standalone aliases, unknown, file and sensitive formats");
+
+var root = Directory.CreateTempSubdirectory();
+try
+{
+    using var expiry = new Link(Path.Combine(root.FullName,"expiry"), IPAddress.Loopback, "Test", 49703,49704,discoveryMs:500);
+    expiry.Run(new("add"));
+    using var a = new Link(Path.Combine(root.FullName,"a"), IPAddress.Loopback, "Same", 49701,49702);
+    Link OpenB(string folder) => new Link(Path.Combine(root.FullName,folder), IPAddress.Loopback, "Same", 49702,49701);
+    using var first = OpenB("b");
+    var b = first;
+    async Task Until(Func<bool> check, string label)
+    {
+        for (int i = 0; i < 120; i++)
+        {
+            if (check()) { Console.WriteLine("PASS " + label); return; }
+            await Task.Delay(100);
+        }
+        throw new Exception(label + " " + a.View().Status + " / " + b.View().Status);
+    }
+    async Task Start()
+    {
+        a.Run(new("add"));
+        b.Run(new("add"));
+        a.Run(new("pair","127.0.0.1"));
+        await Until(() => a.View().Code != "" && a.View().Code == b.View().Code, "mutual TLS + matching codes");
+    }
+    await Start();
+    await Until(() => expiry.View().Remaining == 0 && expiry.View().Status.Contains("超时"), "expiry closes add mode");
+    var old = a.View().Ticket;
+    a.Run(new("yes","",old));
+    await Task.Delay(500);
+    b.Run(new("cancel","",b.View().Ticket));
+    await Until(() => a.View().Remaining == 0 && a.View().Peers.Length + b.View().Peers.Length == 0, "one-sided approval cancelled");
+    await Start();
+    a.Run(new("yes","",old));
+    b.Run(new("yes","",b.View().Ticket));
+    await Task.Delay(800);
+    await Until(() => a.View().Peers.Length == 0 && b.View().Peers.Length == 0, "stale confirmation");
+    a.Run(new("yes","",a.View().Ticket));
+    await Until(() => a.View().Online == b.View().Id && b.View().Online == a.View().Id, "pair");
+    var bid = b.View().Id;
+    var aid = a.View().Id;
+    a.Run(new("allow","接收音频",bid));
+    a.Run(new("allow","发送键鼠输入",bid));
+    a.Run(new("deny","发送键鼠输入",bid));
+    a.Run(new("allow","未知功能",bid));
+    a.Run(new("alias","Studio",bid));
+    await Until(() => a.View().Peers.Single().Grants.SequenceEqual(["接收音频"]) &&
+        b.View().Peers.Single().Grants.Length == 0, "direction, deny and unknown capability");
+    a.Run(new("check","发送文本",bid));
+    await Until(() => a.View().Status.Contains("本机未允许"), "local denial");
+    a.Run(new("check","接收音频",bid));
+    await Until(() => a.View().Status.Contains("对端未允许"), "remote denial");
+    b.Run(new("allow","发送音频",aid));
+    a.Run(new("check","接收音频",bid));
+    await Until(() => a.View().Status.Contains("双方已允许"), "complementary grants");
+    b.Run(new("deny","发送音频",aid));
+    a.Run(new("check","接收音频",bid));
+    await Until(() => a.View().Status.Contains("对端未允许"), "remote revocation");
+    await Until(() => a.View().Clipboard && b.View().Clipboard,"negotiated clipboard");
+    var inboxA = new System.Collections.Concurrent.ConcurrentQueue<Transfer>();
+    var inboxB = new System.Collections.Concurrent.ConcurrentQueue<Transfer>();
+    a.Received += inboxA.Enqueue;
+    b.Received += inboxB.Enqueue;
+    void Enable(Link target, string dir)
+    {
+        var peer = target.View().Online;
+        target.Run(new("allow",dir,peer));
+        target.Run(new("share",dir,peer));
+    }
+    static void Copy(Link target, string dir, byte[] data) =>
+        target.Run(new("copy",dir,target.View().Sharing.GetValueOrDefault(dir) ?? "absent",data));
+    var sample = System.Text.Encoding.UTF8.GetBytes("合成文本 🚲");
+    Enable(a,"发送文本");
+    await Task.Delay(550);
+    Copy(a,"发送文本",sample);
+    await Until(() => a.View().Sharing.Count == 0 && inboxB.IsEmpty,"no one-sided capture");
+    Enable(b,"接收文本");
+    await Until(() => a.View().Sharing.Count == 1 && b.View().Sharing.Count == 1,"one-way text ready");
+    Copy(b,"发送文本",sample);
+    Copy(a,"发送图片",[1,2,3]);
+    await Task.Delay(650);
+    if (!inboxA.IsEmpty || !inboxB.IsEmpty) throw new Exception("unauthorized clipboard delivery");
+    for (int i=1;i<=2;i++)
+    {
+        Copy(a,"发送文本",sample);
+        await Until(() => inboxB.Count == i && inboxB.Last().Data.SequenceEqual(sample), "explicit identical copy " + i);
+    }
+    Enable(a,"接收文本");
+    Enable(b,"发送文本");
+    Enable(b,"发送图片");
+    Enable(a,"接收图片");
+    await Until(() => a.View().Sharing.Count == 3 && b.View().Sharing.Count == 3,"reverse text and image opt-in");
+    Copy(b,"发送文本",sample);
+    await Until(() => inboxA.Count == 1 && inboxA.Last().Data.SequenceEqual(sample),"reverse text");
+    byte[] picture = new byte[1024*1024+17];
+    new Random(42).NextBytes(picture);
+    Copy(b,"发送图片",picture);
+    await Until(() => inboxA.Count == 2 && inboxA.Last().Data.SequenceEqual(picture),"binary framing over TLS");
+    var previousSession = a.View().Sharing["发送文本"];
+    a.Run(new("pause","发送文本",bid));
+    await Until(() => b.View().Sharing.Count == 2 && !b.View().Wanted.Contains("接收文本"),"stop single direction");
+    Enable(a,"发送文本");
+    Enable(b,"接收文本");
+    await Until(() => a.View().Sharing.Count == 3 && b.View().Sharing.Count == 3,"explicit restart");
+    a.Run(new("copy","发送文本",previousSession,sample));
+    Copy(b,"发送图片",new byte[4194305]);
+    await Task.Delay(700);
+    if (inboxB.Count != 2 || inboxA.Count != 2) throw new Exception("stale or oversize");
+    a.Run(new("deny","接收图片",bid));
+    await Until(() => b.View().Sharing.Count == 2 && !b.View().Wanted.Contains("发送图片"),"image revocation keeps text");
+    Copy(a,"发送文本",[65]);
+    Copy(b,"发送文本",[66]);
+    await Until(() => inboxA.Count + inboxB.Count >= 5,"concurrent copy makes progress");
+    await Task.Delay(600);
+    if (inboxA.Count + inboxB.Count != 5) throw new Exception("concurrent copy conflict");
+    a.Run(new("pauseAll"));
+    await Until(() => a.View().Sharing.Count + b.View().Sharing.Count == 0, "stop both directions");
+    Enable(a,"发送文本");
+    Enable(b,"接收文本");
+    await Until(() => a.View().Sharing.Count == 1 && b.View().Sharing.Count == 1,"ready before disconnect");
+    b.Dispose();
+    await Until(() => a.View().Online == "", "disconnect detected");
+    using var restored = OpenB("b");
+    b = restored;
+    await Until(() => a.View().Online == bid && b.View().Online == aid, "restart and automatic reconnect");
+    await Until(() => a.View().Clipboard && b.View().Clipboard &&
+        a.View().Wanted.Length + b.View().Wanted.Length == 0, "reconnect starts idle");
+    b.Dispose();
+    await Until(() => a.View().Online == "", "offline");
+    using var replacement = OpenB("c");
+    b = replacement;
+    b.Run(new("add"));
+    a.Run(new("connect","127.0.0.1",bid));
+    await Until(() => a.View().Status.Contains("身份验证失败") && a.View().Peers.Single().Alias == "Studio"
+        && b.View().Code == "" && a.View().Online == "", "same address, same name, different key");
+    b.Run(new("stop"));
+    b.Dispose();
+    a.Run(new("forget","",bid));
+    await Until(() => a.View().Peers.Length == 0, "offline revocation");
+    using var stale = OpenB("b");
+    b = stale;
+    b.Run(new("connect","",aid));
+    await Task.Delay(1200);
+    await Until(() => a.View().Online == "" && b.View().Online == "", "revoked credentials");
+    b.Run(new("forget","",aid));
+    await Start();
+    a.Run(new("yes","",a.View().Ticket));
+    b.Run(new("yes","",b.View().Ticket));
+    await Until(() => a.View().Online == bid && b.View().Online == aid &&
+        a.View().Peers.Single().Grants.Length == 0, "new pairing resets permissions");
+    a.Run(new("stop"));
+    await Until(() => b.View().Online == "" && a.View().Peers.Length == 1, "stop retains trust");
+    b.Dispose();
+    using var incompatible = new Link(Path.Combine(root.FullName,"b"), IPAddress.Loopback, "Same", 49702,49701,protocolVersion:3);
+    b = incompatible;
+    a.Run(new("connect","",bid));
+    await Until(() => a.View().Status.Contains("协议不兼容") && a.View().Online == "" &&
+        b.View().Online == "", "incompatible version fails closed");
+}
+finally { root.Delete(true); }
