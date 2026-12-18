@@ -1,0 +1,70 @@
+using System.Runtime.InteropServices;
+
+namespace Devices;
+
+static class RemoteInput
+{
+    public static bool Returned(string previous, Snapshot state) =>
+        !state.Across && state.Edge != "" && previous != "" && previous == state.InputSession;
+
+    public static Command Toggle(Snapshot state) => state.InputWanted
+        ? new("endInput","",state.InputSession)
+        : new("enableInput","",state.Online);
+
+    // Native INPUT union on the win-x64 target.
+    [StructLayout(LayoutKind.Explicit, Size = 40)]
+    struct Input
+    {
+        [FieldOffset(0)] public uint Type;
+        [FieldOffset(8)] public int X;
+        [FieldOffset(12)] public int Y;
+        [FieldOffset(16)] public int Data;
+        [FieldOffset(20)] public uint MouseFlags;
+        [FieldOffset(8)] public ushort VirtualKey;
+        [FieldOffset(10)] public ushort ScanCode;
+        [FieldOffset(12)] public uint KeyFlags;
+    }
+
+    [DllImport("user32.dll")]
+    static extern uint MapVirtualKeyW(uint code, uint mode);
+    [DllImport("user32.dll")]
+    static extern uint SendInput(uint count, ref Input input, int size);
+    [DllImport("user32.dll")]
+    static extern short GetAsyncKeyState(int key);
+
+    [DllImport("user32.dll")]
+    static extern int GetSystemMetrics(int index);
+    public static (int Width,int Height) Desktop() => (GetSystemMetrics(78),GetSystemMetrics(79));
+
+    public static bool Escape => GetAsyncKeyState(27) < 0;
+
+    public static bool Send(Stroke s)
+    {
+        Input item = default;
+        switch (s.Kind)
+        {
+            case "move":
+                item.MouseFlags = 0x8000 | 0x4000 | 1; // absolute, virtual desktop
+                item.X = s.X;
+                item.Y = s.Y;
+                break;
+            case "wheel": case "horizontal":
+                item.MouseFlags = s.Kind == "wheel" ? 0x800u : 0x1000u;
+                item.Data = s.X;
+                break;
+            case "button":
+                item.MouseFlags = (s.X,s.Y) switch { (1,1) => 2, (1,0) => 4, (2,1) => 8, (2,0) => 16,
+                    (3,1) => 32, (3,0) => 64, (_,1) => 128, _ => 256 };
+                if (s.X >= 4) item.Data = s.X - 3;
+                break;
+            case "key":
+                item.Type = 1;
+                item.VirtualKey = (ushort)s.X;
+                item.ScanCode = (ushort)(MapVirtualKeyW(item.VirtualKey,0) & 255);
+                item.KeyFlags = (s.Y == 0 ? 2u : 0u) | (s.X is >= 33 and <= 40 or 45 or 46 or 91 or 111 or 144 ? 1u : 0u);
+                break;
+            default: return false;
+        }
+        return SendInput(1,ref item,Marshal.SizeOf<Input>()) == 1;
+    }
+}

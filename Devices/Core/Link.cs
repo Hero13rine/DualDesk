@@ -1,0 +1,334 @@
+using System.Net;
+using System.Net.Sockets;
+using System.Security.Cryptography;
+using System.Security.Cryptography.X509Certificates;
+using System.Text.Json;
+
+namespace Devices;
+
+public sealed record Peer(string Id, string Name, string Address, string Epoch,
+    string Alias = "", string[]? Grants = null);
+public sealed record Registry(string Selected, Peer[] Peers);
+public sealed record Candidate(string Name, string Address);
+public sealed record Command(string Action, string Value = "", string Id = "", byte[]? Data = null);
+public sealed record Snapshot(string Name, string Id, string[] Addresses, string Status,
+    string Online, int Remaining, Candidate[] Candidates, string Code, string Pending,
+    string Ticket, string Selected, PeerView[] Peers, string[] Features, bool Clipboard, string[] Wanted, Dictionary<string,string> Sharing, bool InputAvailable, bool InputWanted, string InputSession, string Edge, int DesktopWidth, int DesktopHeight, bool Across, bool ExtendedInput, bool WindowsKey);
+public sealed record PeerView(string Id, string Name, string Address, string Alias, string[] Grants);
+
+public sealed partial class Link : IDisposable
+{
+    const int Port = 49632;
+    readonly int targetPort;
+    readonly int protocol;
+    readonly int windowMs;
+    static readonly string[] Features = ["文本", "图片", "文件", "音频", "窗口画面", "屏幕画面", "键鼠输入", "显示交接"];
+    readonly object gate = new();
+    readonly string file;
+    readonly string name;
+    readonly string id;
+    readonly string[] addresses;
+    readonly X509Certificate2 cert;
+    readonly IPAddress bind;
+    readonly TcpListener listener;
+    readonly CancellationTokenSource lifetime = new();
+    readonly SemaphoreSlim slots = new(8);
+    readonly Dictionary<string, Candidate> found = new();
+    Registry registry;
+    CancellationTokenSource? adding;
+    long expires;
+    string status = "选择添加设备，在两台电脑上打开添加页";
+    string probe = "";
+    long revision;
+    string code = "", pending = "", ticket = "", online = "";
+    TaskCompletionSource? confirmation;
+    TcpClient? active;
+    CancellationTokenSource? dial;
+    bool paused;
+    long nextTry;
+    public event Action<Snapshot>? Changed;
+    static string Pin(X509Certificate2 c) => c.GetCertHashString(HashAlgorithmName.SHA256);
+    static string Clean(string s) => new(s.Where(c => char.IsLetterOrDigit(c) || " -_().".Contains(c)).Take(40).ToArray());
+    static long Now => Environment.TickCount64;
+
+    public Link(string dir, IPAddress? local = null, string? label = null, int port = Port, int remotePort = Port,
+                int protocolVersion = 2, int discoveryMs = 90000, InputSink? receiver = null, bool sender = false)
+    {
+        sink = receiver;
+        role = receiver != null ? "R1" : sender ? "S1" : "";
+        protocol = protocolVersion;
+        windowMs = discoveryMs;
+        bind = local ?? IPAddress.Any;
+        name = Clean(label ?? Environment.MachineName);
+        addresses = local != null ? [local.ToString()] : System.Net.NetworkInformation.NetworkInterface.GetAllNetworkInterfaces()
+            .Where(n => n.OperationalStatus == System.Net.NetworkInformation.OperationalStatus.Up)
+            .SelectMany(n => n.GetIPProperties().UnicastAddresses).Select(a => a.Address)
+            .Where(a => a.AddressFamily == AddressFamily.InterNetwork && !IPAddress.IsLoopback(a))
+            .Select(a => a.ToString()).ToArray();
+        Directory.CreateDirectory(dir);
+        if (!OperatingSystem.IsWindows()) File.SetUnixFileMode(dir, (UnixFileMode)448);
+        file = Path.Combine(dir, "devices.json");
+        registry = File.Exists(file) ? JsonSerializer.Deserialize<Registry>(File.ReadAllBytes(file))! : new("", []);
+        var key = Path.Combine(dir, "identity.pfx");
+        if (!File.Exists(key))
+        {
+            using var signing = ECDsa.Create(ECCurve.NamedCurves.nistP256);
+            var request = new CertificateRequest("CN=DualDesk", signing, HashAlgorithmName.SHA256);
+            using var created = request.CreateSelfSigned(DateTimeOffset.UtcNow.AddDays(-1), DateTimeOffset.UtcNow.AddYears(10));
+            File.WriteAllBytes(key + ".new", created.Export(X509ContentType.Pfx));
+            File.Move(key + ".new", key);
+        }
+        cert = X509CertificateLoader.LoadPkcs12FromFile(key, null);
+        id = Pin(cert);
+        targetPort = remotePort;
+        listener = new(bind, port);
+        listener.Start();
+        _ = Accept();
+        _ = Tick();
+        if (role != "") _ = WatchInput();
+    }
+
+    void Save(Registry value)
+    {
+        File.WriteAllBytes(file + ".new", JsonSerializer.SerializeToUtf8Bytes(value));
+        File.Move(file + ".new", file, true);
+        registry = value;
+    }
+
+    public Snapshot View()
+    {
+        lock (gate) return new(name, id, addresses, releasePending ? "输入释放失败，正在重试，请检查本机键鼠" : status, online,
+            adding == null ? 0 : Math.Max(1, (int)((expires - Now + 999) / 1000)),
+            found.Values.ToArray(), code, pending, ticket, registry.Selected,
+            registry.Peers.Select(p => new PeerView(p.Id,p.Name,p.Address,p.Alias,p.Grants ?? [])).ToArray(), Features, clipboard, wanted.Keys.ToArray(), new(sharing), inputAvailable, intent != "", session, edge, width, height, across, extendedInput, windowsKey);
+    }
+
+    void Publish() => Changed?.Invoke(View());
+    void EndAdd()
+    {
+        adding?.Cancel();
+        adding = null;
+        found.Clear();
+        confirmation?.TrySetCanceled();
+        confirmation = null;
+        pending = code = ticket = "";
+    }
+
+    void Stop()
+    {
+        ResetSharing();
+        dial?.Cancel();
+        dial = null;
+        active?.Dispose();
+        active = null;
+        online = "";
+        paused = true;
+        probe = "";
+        revision++;
+    }
+
+    public void Run(Command cmd)
+    {
+        lock (gate)
+        {
+            var peer = registry.Peers.FirstOrDefault(p => p.Id == cmd.Id);
+            try
+            {
+                switch (cmd.Action)
+                {
+                    case "add" when adding == null && online == "":
+                        Stop();
+                        adding = new(windowMs);
+                        expires = Now + windowMs;
+                        status = "正在寻找附近设备，也可手动输入 IPv4 地址";
+                        _ = Discover(adding.Token);
+                        break;
+                    case "cancel" when adding != null && cmd.Id == ticket:
+                        EndAdd();
+                        status = "已取消配对";
+                        break;
+                    case "pair" when adding != null && ticket == "":
+                        if (Valid(cmd.Value)) Connect(cmd.Value, null);
+                        else status = "请输入有效的 IPv4 地址";
+                        break;
+                    case "yes" when ticket != "" && cmd.Id == ticket && Now < expires:
+                        if (confirmation?.TrySetResult() == true) status = "已确认，等待对端同意";
+                        break;
+                    case "stop":
+                        Stop();
+                        EndAdd();
+                        Save(registry with { Selected = "" });
+                        status = "已断开，自动重连已暂停";
+                        break;
+                    case "connect" when peer != null && adding == null:
+                        var addr = cmd.Value == "" ? peer.Address : cmd.Value;
+                        if (!Valid(addr)) { status = "请输入有效的 IPv4 地址"; break; }
+                        Stop();
+                        Save(registry with { Selected = peer.Id });
+                        paused = false;
+                        Connect(addr, peer);
+                        break;
+                    case "forget" when peer != null:
+                        bool selected = registry.Selected == peer.Id;
+                        if (selected) Stop();
+                        Save(new(selected ? "" : registry.Selected, registry.Peers.Except([peer]).ToArray()));
+                        if (selected) status = "已解除配对并撤销全部权限";
+                        break;
+                    case "alias" when peer != null:
+                        Replace(peer with { Alias = Clean(cmd.Value).Trim() });
+                        break;
+                    case "sync" when clipboard && peer != null && peer.Id == online:
+                        var directions = Directions.Where(d => cmd.Value == "全部" || d[2..] == cmd.Value).ToArray();
+                        if (directions.Length == 0) break;
+                        Grant(peer,directions);
+                        foreach (var direction in directions) wanted.TryAdd(direction,Guid.NewGuid().ToString("N"));
+                        status = "已开启双向同步，等待对方开启对应项目";
+                        break;
+                    case "enableInput" when inputAvailable && peer != null && peer.Id == online && intent == "":
+                        if (cmd.Value != "" && (role != "S1" || cmd.Value is not ("left" or "right" or "top" or "bottom"))) break;
+                        Grant(peer,[role == "S1" ? SendInput : ReceiveInput]);
+                        if (!releasePending) { edge = cmd.Value; intent = Guid.NewGuid().ToString("N"); }
+                        break;
+                    case "input":
+                        EnqueueInput(cmd);
+                        return;
+                    case "endInput" when cmd.Id == "" || cmd.Id == session:
+                        EndInput();
+                        break;
+                    case "startInput" or "startEdge" when inputAvailable && peer != null && peer.Id == online && intent == "":
+                        if (peer.Grants?.Contains(role == "S1" ? SendInput : ReceiveInput) == true &&
+                            !releasePending && (cmd.Action == "startInput" ||
+                                role == "S1" && cmd.Value is "left" or "right" or "top" or "bottom"))
+                        {
+                            edge = cmd.Action == "startEdge" ? cmd.Value : "";
+                            intent = Guid.NewGuid().ToString("N");
+                        }
+                        break;
+                    case "share" when clipboard && peer != null && peer.Id == online:
+                        if (Directions.Contains(cmd.Value) && peer.Grants?.Contains(cmd.Value) == true &&
+                            wanted.TryAdd(cmd.Value,Guid.NewGuid().ToString("N")))
+                            status = "等待对端开始" + Other(cmd.Value);
+                        break;
+                    case "pause" when cmd.Id == online:
+                        Pause(cmd.Value);
+                        status = "已停止" + cmd.Value;
+                        break;
+                    case "pauseAll":
+                        EndInput();
+                        foreach (var d in Directions) Pause(d);
+                        status = "已停止所有共享";
+                        break;
+                    case "pauseClipboard":
+                        foreach (var d in Directions) Pause(d);
+                        status = "已停止剪贴板共享";
+                        break;
+                    case "copy":
+                        Copy(cmd);
+                        break;
+                    case "skip" when sharing.Count > 0:
+                        queued = null;
+                        clock++;
+                        status = cmd.Value switch {
+                            "发送图片" => "图片未同步，请在两端开启图片同步",
+                            "发送文本" => "文本未同步，请在两端开启文本同步",
+                            _ => "已跳过敏感、超限或不支持的剪贴板内容"
+                        };
+                        break;
+                    case "check" when peer != null && peer.Id == online:
+                        revision++;
+                        if (peer.Grants?.Contains(cmd.Value) != true)
+                        {
+                            probe = "";
+                            status = "本机未允许该方向，未发送请求";
+                            break;
+                        }
+                        probe = cmd.Value;
+                        status = $"正在核对{probe}权限…";
+                        break;
+                    case "allow" or "deny" when peer != null:
+                        if (!Features.Any(f => cmd.Value == "发送" + f || cmd.Value == "接收" + f)) break;
+                        var grants = peer.Grants ?? [];
+                        Replace(peer with { Grants = (cmd.Action == "allow" ?
+                            grants.Union([cmd.Value]) : grants.Except([cmd.Value])).ToArray() });
+                        if (peer.Id == online)
+                        {
+                            probe = "";
+                            revision++;
+                            if (cmd.Action == "deny")
+                            {
+                                Pause(cmd.Value);
+                                if (cmd.Value == (role == "S1" ? SendInput : ReceiveInput)) EndInput();
+                            }
+                            status = "本机授权已更新";
+                        }
+                        break;
+                }
+            }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+            {
+                Stop();
+                status = "保存失败，旧记录仍在。请检查目录权限后重试";
+            }
+            Publish();
+        }
+    }
+    void Grant(Peer peer,string[] directions)
+    {
+        var grants = peer.Grants ?? [];
+        if (directions.All(grants.Contains)) return;
+        Replace(peer with { Grants = grants.Union(directions).ToArray() });
+        probe = "";
+        revision++;
+    }
+    void Replace(Peer p) => Save(registry with { Peers = registry.Peers.Select(x => x.Id == p.Id ? p : x).ToArray() });
+    static bool Valid(string s) => IPAddress.TryParse(s,out var ip) && ip.AddressFamily == AddressFamily.InterNetwork
+        && ip.ToString() == s && ip.GetAddressBytes()[0] is > 0 and < 224;
+
+    async Task WatchInput()
+    {
+        while (!lifetime.IsCancellationRequested)
+        {
+            await Task.Delay(200);
+            lock (gate)
+            {
+                if (lifetime.IsCancellationRequested) return;
+                if (session != "" && Now - lastPulse > 1200)
+                {
+                    status = "键鼠响应超时，已停止";
+                    EndInput();
+                    Publish();
+                }
+                if (releasePending && sink!.Release())
+                {
+                    releasePending = false;
+                    Publish();
+                }
+            }
+        }
+    }
+
+    async Task Tick()
+    {
+        while (!lifetime.IsCancellationRequested)
+        {
+            await Task.Delay(1000);
+            lock (gate)
+            {
+                if (lifetime.IsCancellationRequested) return;
+                if (adding != null)
+                {
+                    if (adding.IsCancellationRequested || Now >= expires) { EndAdd(); status = "配对已超时，请重新添加"; }
+                    Publish();
+                }
+                else if (!paused && active == null && dial == null && Now >= nextTry &&
+                    registry.Peers.FirstOrDefault(p => p.Id == registry.Selected) is {} peer)
+                    Connect(peer.Address, peer);
+            }
+        }
+    }
+
+    public void Dispose()
+    {
+        lock (gate) { lifetime.Cancel(); listener.Stop(); Stop(); EndAdd(); cert.Dispose(); }
+    }
+}

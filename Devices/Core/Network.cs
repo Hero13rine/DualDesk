@@ -1,0 +1,379 @@
+using System.Buffers.Binary;
+using System.Net;
+using System.Net.Security;
+using System.Net.Sockets;
+using System.Security.Authentication;
+using System.Security.Cryptography;
+using System.Text;
+
+namespace Devices;
+
+public sealed partial class Link
+{
+    async Task Discover(CancellationToken token)
+    {
+        if (bind != IPAddress.Any) return;
+        try
+        {
+            using var udp = new UdpClient(Port) { EnableBroadcast = true };
+            var beacon = Encoding.UTF8.GetBytes("DD2 " + name);
+            var receive = udp.ReceiveAsync(token).AsTask();
+            while (!token.IsCancellationRequested)
+            {
+                await udp.SendAsync(beacon, new IPEndPoint(IPAddress.Broadcast, Port), token);
+                var delay = Task.Delay(2000, token);
+                while (await Task.WhenAny(delay, receive) == receive)
+                {
+                    var packet = await receive;
+                    receive = udp.ReceiveAsync(token).AsTask();
+                    var address = packet.RemoteEndPoint.Address.ToString();
+                    if (packet.Buffer.Length > 180 || addresses.Contains(address)) continue;
+                    var text = Encoding.UTF8.GetString(packet.Buffer);
+                    if (!text.StartsWith("DD2 ", StringComparison.Ordinal)) continue;
+                    lock (gate)
+                        if (!token.IsCancellationRequested && found.Count < 32)
+                            found[address] = new(Clean(text[4..]), address);
+                }
+            }
+        }
+        catch (OperationCanceledException) { }
+        catch (SocketException)
+        {
+            lock (gate) if (!token.IsCancellationRequested) status = "发现不可用，请手动输入地址";
+        }
+    }
+
+    async Task Accept()
+    {
+        while (!lifetime.IsCancellationRequested)
+        {
+            try
+            {
+                var client = await listener.AcceptTcpClientAsync(lifetime.Token);
+                if (!slots.Wait(0)) { client.Dispose(); continue; }
+                _ = Serve(client);
+            }
+            catch (OperationCanceledException) { return; }
+            catch (SocketException) { await Task.Delay(500); }
+        }
+    }
+
+    async Task Serve(TcpClient client)
+    {
+        try
+        {
+            lock (gate) if (adding == null && (paused || registry.Selected == "" || active != null)) return;
+            await Session(client, null, null);
+        }
+        catch (Exception e) { Trace(e); }
+        finally { client.Dispose(); slots.Release(); }
+    }
+
+    static void Trace(Exception e)
+    {
+#if DEBUG
+        Console.Error.WriteLine(e.GetType().Name + " " + e.StackTrace?.Split('\n').LastOrDefault());
+#endif
+    }
+
+    void Connect(string address, Peer? expected)
+    {
+        if (dial != null) return;
+        status = "正在连接…";
+        dial = CancellationTokenSource.CreateLinkedTokenSource(expected == null ? adding!.Token : lifetime.Token);
+        _ = Dial(address, expected, dial);
+    }
+
+    async Task Dial(string address, Peer? expected, CancellationTokenSource attempt)
+    {
+        using var client = new TcpClient(AddressFamily.InterNetwork);
+        try
+        {
+            using var timeout = CancellationTokenSource.CreateLinkedTokenSource(attempt.Token);
+            timeout.CancelAfter(5000);
+            await client.ConnectAsync(IPAddress.Parse(address), targetPort, timeout.Token);
+            await Session(client, expected, attempt);
+        }
+        catch (Exception e)
+        {
+            Trace(e);
+            lock (gate) if (dial == attempt && active == null && ticket == "" && !attempt.IsCancellationRequested)
+            {
+                status = e is AuthenticationException ? "身份验证失败，请核对地址和设备" :
+                    e is InvalidDataException ? "协议不兼容，请升级双方应用" :
+                    "无法直连，请检查对端是否开启、网络隔离和防火墙";
+                if (e is AuthenticationException or InvalidDataException) paused = true;
+            }
+        }
+        finally
+        {
+            lock (gate) if (dial == attempt) { dial = null; nextTry = Now + 5000; Publish(); }
+            attempt.Dispose();
+        }
+    }
+
+    // Bounded UTF-8 frames. TLS supplies ordering and integrity within a connection.
+    sealed class Wire(SslStream stream)
+    {
+        public async Task<string> Exchange(string value, CancellationToken ct, int limit = 512)
+        {
+            var bytes = Encoding.UTF8.GetBytes(value);
+            byte[] size = new byte[2];
+            BinaryPrimitives.WriteUInt16BigEndian(size, checked((ushort)bytes.Length));
+            await stream.WriteAsync(size.Concat(bytes).ToArray(), ct);
+            await stream.ReadExactlyAsync(size, ct);
+            var n = BinaryPrimitives.ReadUInt16BigEndian(size);
+            if (n == 0 || n > limit) throw new InvalidDataException();
+            var buffer = new byte[n];
+            await stream.ReadExactlyAsync(buffer, ct);
+            return Encoding.UTF8.GetString(buffer);
+        }
+        public async Task Duplex(ReadOnlyMemory<byte> send, Memory<byte> receive, CancellationToken ct)
+        {
+            Task write = send.IsEmpty ? Task.CompletedTask : stream.WriteAsync(send,ct).AsTask();
+            Task read = receive.IsEmpty ? Task.CompletedTask : stream.ReadExactlyAsync(receive,ct).AsTask();
+            await Task.WhenAll(write,read);
+        }
+        public async Task Match(string value, CancellationToken ct)
+        {
+            if (await Exchange(value, ct) != value) throw new InvalidDataException();
+        }
+    }
+
+    async Task Session(TcpClient client, Peer? expected, CancellationTokenSource? attempt)
+    {
+        bool outgoing = attempt != null;
+        string address = ((IPEndPoint)client.Client.RemoteEndPoint!).Address.ToString();
+        client.NoDelay = true;
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(attempt?.Token ?? lifetime.Token);
+        timeout.CancelAfter(8000);
+        var ct = timeout.Token;
+        // Self-signed leaves: validate the exact authenticated certificate below,
+        // before sending any trust record or negotiating capabilities.
+        using var tls = new SslStream(client.GetStream(), false, (_, c, _, _) => c != null);
+        const SslProtocols protocols = SslProtocols.Tls12 | SslProtocols.Tls13;
+        if (outgoing)
+            await tls.AuthenticateAsClientAsync(new SslClientAuthenticationOptions {
+                TargetHost = "DualDesk", ClientCertificates = new() { cert },
+                EnabledSslProtocols = protocols, AllowTlsResume = false,
+                LocalCertificateSelectionCallback = (_,_,_,_,_) => cert
+            }, ct);
+        else
+            await tls.AuthenticateAsServerAsync(new SslServerAuthenticationOptions {
+                ServerCertificate = cert, ClientCertificateRequired = true,
+                EnabledSslProtocols = protocols, AllowTlsResume = false
+            }, ct);
+        if (!tls.IsMutuallyAuthenticated || tls.RemoteCertificate == null) throw new AuthenticationException();
+        string remote = tls.RemoteCertificate.GetCertHashString(HashAlgorithmName.SHA256);
+        if (remote == id || (expected != null && expected.Id != remote)) throw new AuthenticationException();
+        var wire = new Wire(tls);
+        Peer? saved;
+        CancellationTokenSource? window;
+        lock (gate)
+        {
+            window = adding;
+            saved = registry.Peers.FirstOrDefault(p => p.Id == remote);
+            if (outgoing && dial != attempt) return;
+            if (saved == null && (window == null || ticket != "")) return;
+            if (outgoing && expected == null && saved != null)
+            {
+                status = "该设备已配对，请从可信设备列表连接";
+                return;
+            }
+            if (saved != null && (paused || registry.Selected != remote || active != null)) return;
+            if (!outgoing && saved != null && dial != null && string.CompareOrdinal(id,remote) < 0) return;
+        }
+        if (saved == null)
+        {
+            await wire.Match("pair", ct);
+            await Pair(client, wire, window!, remote, address, outgoing, ct);
+        }
+        else
+        {
+            await wire.Match("resume", ct);
+            if (await wire.Exchange(saved.Epoch, ct) != saved.Epoch) throw new AuthenticationException();
+            await Negotiate(wire, ct);
+            lock (gate)
+            {
+                if (paused || active != null || registry.Selected != remote ||
+                    !registry.Peers.Any(p => p.Id == remote && p.Epoch == saved.Epoch) ||
+                    (outgoing && dial != attempt)) return;
+                if (saved.Address != address) Replace(registry.Peers.Single(p => p.Id == remote) with { Address = address });
+                Activate(client, remote);
+            }
+        }
+        try
+        {
+            // Older peers safely answer an unknown permission query with "unsupported".
+            bool supported = false;
+            using (var hello = CancellationTokenSource.CreateLinkedTokenSource(lifetime.Token))
+            {
+                hello.CancelAfter(8000);
+                var offer = await wire.Exchange("check/clipboard/1",hello.Token);
+                var answer = await wire.Exchange(offer == "check/clipboard/1" ? "clipboard/1" : "pong",hello.Token);
+                supported = offer == "check/clipboard/1" && answer == "clipboard/1";
+                lock (gate)
+                {
+                    if (client != active) return;
+                    clipboard = supported;
+                    if (!supported) status = "对端版本不支持剪贴板，请升级";
+                    Publish();
+                }
+            }
+            while (true)
+            {
+                int delay;
+                lock (gate) delay = session != "" ? 8 : supported ? 250 : 1800;
+                await Task.Delay(delay, lifetime.Token);
+                using var heartbeat = CancellationTokenSource.CreateLinkedTokenSource(lifetime.Token);
+                heartbeat.CancelAfter(5000);
+                await CheckPermissions(client, wire, heartbeat.Token);
+                if (supported) await ShareRound(client,wire,heartbeat.Token);
+            }
+        }
+        finally
+        {
+            lock (gate) if (active == client)
+            {
+                ResetSharing();
+                active = null;
+                online = "";
+                probe = "";
+                revision++;
+                status = "连接中断，正在等待重连";
+                nextTry = Now + 1500;
+                Publish();
+            }
+        }
+    }
+
+    // A one-shot permission check is informational only. It never starts a session.
+    // Pair one query with one reply per round on this specific ordered TLS stream.
+    async Task CheckPermissions(TcpClient client, Wire wire, CancellationToken ct)
+    {
+        string request;
+        long version;
+        lock (gate)
+        {
+            if (active != client) return;
+            request = probe;
+            version = revision;
+        }
+        string remote = await wire.Exchange(request == "" ? "ping" : "check/" + request, ct);
+        string reply = "pong";
+        if (remote != "ping")
+        {
+            if (!remote.StartsWith("check/", StringComparison.Ordinal)) throw new InvalidDataException();
+            var intent = remote[6..];
+            var known = Features.SelectMany(f => new[] { "发送" + f, "接收" + f })
+                .FirstOrDefault(g => g == intent);
+            lock (gate)
+            {
+                if (active != client) return;
+                var grants = registry.Peers.Single(p => p.Id == online).Grants ?? [];
+                reply = known == null ? "unsupported" :
+                    grants.Contains((known.StartsWith("发送", StringComparison.Ordinal) ? "接收" : "发送") + known[2..])
+                    ? "allowed" : "denied";
+            }
+        }
+        string result = await wire.Exchange(reply, ct);
+        if (request == "") return;
+        lock (gate)
+        {
+            if (client != active || version != revision) return;
+            probe = "";
+            status = "上次核对 · " + request + (result switch {
+                "allowed" => "双方已允许",
+                "denied" => "对端未允许，请在对方设备核对相反方向",
+                "unsupported" => "对端不支持，请升级",
+                _ => throw new InvalidDataException()
+            });
+            Publish();
+        }
+    }
+
+    async Task Negotiate(Wire wire, CancellationToken ct)
+    {
+        await wire.Match($"DualDesk/{protocol}", ct);
+        await wire.Match("permissions/1", ct);
+    }
+
+    void Activate(TcpClient client, string remote)
+    {
+        active = client;
+        online = remote;
+        paused = false;
+        status = "已连接";
+        Publish();
+    }
+
+    static string Hash(string text) => Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(text)));
+
+    async Task Pair(TcpClient client, Wire wire, CancellationTokenSource window, string remote,
+                    string address, bool outgoing, CancellationToken handshake)
+    {
+        var key = Guid.NewGuid().ToString("N");
+        var approval = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        lock (gate)
+        {
+            if (window != adding || ticket != "" || window.IsCancellationRequested) throw new OperationCanceledException();
+            ticket = key;
+            status = "正在生成核对码";
+        }
+        try
+        {
+            var label = Clean(await wire.Exchange(name, handshake));
+            // Commit before revealing either random contribution, in fixed role order.
+            string nonce = Convert.ToHexString(RandomNumberGenerator.GetBytes(32));
+            var commitment = await wire.Exchange(Hash("commit/" + id + nonce), handshake);
+            var other = await wire.Exchange(nonce, handshake);
+            if (other.Length != 64 || Hash("commit/" + remote + other) != commitment) throw new AuthenticationException();
+            string transcript = outgoing ? id + remote + nonce + other : remote + id + other + nonce;
+            string epoch = Hash("relationship/" + transcript);
+            lock (gate)
+            {
+                window.Token.ThrowIfCancellationRequested();
+                pending = label + " · " + remote[..10];
+                code = Hash("compare/" + transcript)[..10];
+                confirmation = approval;
+                status = "请在两端核对全部字符，一致后分别确认";
+                Publish();
+            }
+            var ct = window.Token;
+            // Detect remote cancellation even while the local user is still deciding.
+            using var monitor = ct.Register(client.Dispose);
+            while (true)
+            {
+                var state = approval.Task.IsCompletedSuccessfully ? "yes" : "waiting";
+                var otherState = await wire.Exchange(state, ct);
+                if (otherState == "yes" && state == "yes") break;
+                if (otherState is not ("waiting" or "yes")) throw new InvalidDataException();
+                await Task.Delay(300, ct);
+            }
+            await Negotiate(wire, ct);
+            await wire.Match(epoch, ct);
+            monitor.Unregister();
+            lock (gate)
+            {
+                ct.ThrowIfCancellationRequested();
+                if (window != adding || key != ticket || Now >= expires) throw new OperationCanceledException();
+                Save(new(remote, [.. registry.Peers, new(remote, label, address, epoch)]));
+                EndAdd();
+                Activate(client, remote);
+            }
+        }
+        catch (Exception e)
+        {
+            Trace(e);
+            lock (gate) if (ticket == key)
+            {
+                EndAdd();
+                status = Now >= expires ? "配对已超时，请重新添加" :
+                    e is InvalidDataException ? "协议不兼容，请升级双方应用" :
+                    "配对未完成，对端取消、连接中断或保存失败";
+                Publish();
+            }
+            throw;
+        }
+    }
+}
