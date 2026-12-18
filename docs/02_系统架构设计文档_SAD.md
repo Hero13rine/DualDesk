@@ -155,7 +155,7 @@
 
 ### 从现有版本逐步迁移
 
-**技术取舍**　以 DualDesk 自有代码为基础独立开发。保留 Swift 与 C# 原生界面和系统适配，Windows 沿用 [.NET 10 项目](../Windows/DualDesk.csproj)。先用同一组输入和预期结果核对两端规则。若重复实现持续引发协议偏差，或接入第三个平台时复用收益明确，再比较共享核心与跨语言接口的构建、调试和发布成本。Rust、具体传输协议和最低系统版本不在此冻结。
+**技术取舍**　以 DualDesk 现有实现为基础，按功能评估 Deskflow 的算法、测试和代码复用。保留 Swift 与 C# 原生界面和系统适配，Windows 沿用 [.NET 10 项目](../Windows/DualDesk.csproj)。先用同一组输入和预期结果核对两端规则。若重复实现持续引发协议偏差，或接入第三个平台时复用收益明确，再比较共享核心与跨语言接口的构建、调试和发布成本。Rust、具体传输协议和最低系统版本不在此冻结。
 
 | 对应 [PRD 阶段](01_产品需求文档_PRD.md#交付顺序) | 开发边界与退出条件 |
 |---|---|
@@ -169,6 +169,16 @@
 **旧版共存与回退**　旧配置先只读识别，迁移前保留原件。旧地址可作连接提示，原单向首次信任不能直接取得新功能权限。升级到新信任关系须双方核对。与旧端只使用明确支持的旧功能，无法安全兼容时提示升级。新旧路径不得同时控制同一资源。
 
 回退前先停止新会话、恢复临时布局。旧程序无法读取新版的撤销记录，不能直接恢复含已撤销绑定的旧配置。迁移方案须验证「升级、撤销、回退、旧端重连」这一整条路径。无法保证旧关系仍被拒绝时，隔离旧凭据并提示重新配对。
+
+### 逐项替换 Deskflow
+
+优先让 DualDesk 独立承担文本和图片剪贴板，再验证显式键鼠接管，最后验证屏幕边界交接。用户可保留 Deskflow。每项通过后再退出对应旧功能，不能单独关闭时，先在隔离测试中验证，避免两个程序同时写入剪贴板或注入输入。
+
+1. **独立验证**　记录两端 Deskflow 原运行状态，确保本机键鼠可用。释放输入后临时退出两端 Deskflow，确认后台同步停止。关闭 DualDesk 共享做对照，再单独开启待测方向。剪贴板核对新复制的文字和图像像素，键鼠核对按下、松开、取消、断线释放及本机收回。
+2. **恢复与共存**　停止本轮共享，恢复原先运行的 Deskflow 实例，核对本机输入和既有跨屏操作。单独记录共存结果。发生冲突时停用 DualDesk 对应功能，保留其他会话和旧工具配置。
+3. **复用评估**　从上游固定快照的 [Windows 剪贴板归属判断](https://github.com/deskflow/deskflow/blob/42cb8af242ef9f0b4b64e58a9fba1fd8f07fc7be/src/lib/platform/MSWindowsClipboard.cpp)、[按键释放](https://github.com/deskflow/deskflow/blob/42cb8af242ef9f0b4b64e58a9fba1fd8f07fc7be/src/lib/deskflow/KeyState.cpp)和[跨屏控制](https://github.com/deskflow/deskflow/blob/42cb8af242ef9f0b4b64e58a9fba1fd8f07fc7be/src/lib/server/Server.cpp)入手，先整理行为与失败用例。复用实现时保留 DualDesk 的本机授权、随时停止和断线释放规则。
+
+这三个文件标注 `GPL-2.0-only WITH LicenseRef-OpenSSL-Exception`，参见 [Deskflow 许可](https://github.com/deskflow/deskflow/blob/42cb8af242ef9f0b4b64e58a9fba1fd8f07fc7be/LICENSE)。直接引入或移植前，逐文件核对版本、例外、版权声明、依赖和分发要求，记录来源与修改，并确认与项目许可方案相容。当前预览未引入这些文件，项目许可尚未确定。
 
 ### 第一阶段开发预览的实现取舍
 
