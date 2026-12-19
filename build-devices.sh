@@ -2,6 +2,10 @@
 set -euo pipefail
 cd "${0:A:h}"
 export PATH="$PWD/build/sdk:$PATH" DOTNET_CLI_TELEMETRY_OPTOUT=1
+export DOTNET_NOLOGO=1
+version=$(dotnet msbuild Devices/Core/Core.csproj -nologo -getProperty:Version)
+buildNumber=$(dotnet msbuild Devices/Core/Core.csproj -nologo -getProperty:DualDeskBuild)
+print -r -- "DualDesk $version (build $buildNumber)"
 mkdir -p build
 stage=$(mktemp -d "$PWD/build/device-stage.XXXXXX")
 app="$stage/DualDeskDevices.app"
@@ -23,6 +27,10 @@ cat > "$app/Contents/Info.plist" <<'PLIST'
 <key>NSLocalNetworkUsageDescription</key><string>在局域网发现、配对和重连你的电脑。</string>
 </dict></plist>
 PLIST
+plist="$app/Contents/Info.plist"
+plutil -insert CFBundleShortVersionString -string "${version%%-*}" "$plist"
+plutil -insert CFBundleVersion -string "$buildNumber" "$plist"
+plutil -insert DualDeskVersion -string "$version" "$plist"
 codesign --force -s - "$app"
 codesign --verify --strict --deep "$app"
 dotnet publish Devices/Windows -c Release -r win-x64 --self-contained true -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -o build/devices-win

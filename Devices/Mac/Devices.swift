@@ -218,6 +218,9 @@ final class Store: ObservableObject {
             Button("停止剪贴板") { store.send("pauseClipboard") }
             Button("停止并断开") { store.send("stop") }
             Divider()
+            if let version = Bundle.main.object(forInfoDictionaryKey: "DualDeskVersion") as? String {
+                Text("DualDesk \(version)")
+            }
             Button("退出 DualDesk") { NSApp.terminate(nil) }.keyboardShortcut("q")
         } label: {
             Image(nsImage: BrandIcon.menuBar).accessibilityLabel("DualDesk")
