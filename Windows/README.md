@@ -6,7 +6,7 @@
 2. Screens.cs 在桌面坐标下要求 Dell 为 1080×1920 竖向主屏，HKC 为 2560×1440 横向扩展屏，原点为 (-2560,0)。底层 Dell 模式可能保留旋转前的 1920×1080。画中画关闭时不写入临时坐标。
 3. 1.0 的签名状态带 fast-hd-v100-。Windows 面板请求使用本次 Status 的 UUID 关联签名确认，20 秒超时不自动重试。预览、锁屏、切换进行中不能保证接收请求。失联后优先看实际屏幕状态并使用本机回退。
 
-构建不再嵌入配对信息。首启前从 Mac 导出 DualDesk.pair，核对指纹后保存到 %LOCALAPPDATA%\DualDesk\controller.pair。需要更换主控时先退出程序，备份并移走旧的 controller.pair，再手动导入新的配对文件。首连在可信局域网完成。见 [安装说明](../README.md)。
+构建不再嵌入配对信息。首启前从 Mac 导出 DualDesk.pair，核对指纹后保存到 %LOCALAPPDATA%\DualDesk\controller.pair。需要更换主控时先退出程序，备份并移走旧的 controller.pair，再手动导入新的配对文件。首连在可信局域网完成。见 [安装说明](../docs/guides/1.0.md)。
 
 ## 横屏联调
 
