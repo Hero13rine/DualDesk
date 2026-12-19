@@ -31,7 +31,7 @@ fi
 mv "$app" build/DualDeskDevices.app
 print -r -- "Mac build: build/DualDeskDevices.app (staging: $stage)"
 # Only this checkout's explicit opt-in enables copying to an SMB share.
-if dest=$(git config --local --get dualdesk.windowsDeployDir 2>/dev/null) && [[ -n "$dest" ]]; then
+if [[ "${DUALDESK_LOCAL_ONLY:-0}" != 1 ]] && dest=$(git config --local --get dualdesk.windowsDeployDir 2>/dev/null) && [[ -n "$dest" ]]; then
     ./deploy-devices.sh "$dest" || {
         print -u2 '本地构建成功，共享盘部署失败。请检查挂载后重试 deploy-devices.sh。'
         exit 1
