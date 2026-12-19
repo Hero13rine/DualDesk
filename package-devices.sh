@@ -36,6 +36,10 @@ python3 - "$packages" "$tmp" "$version" <<'PY'
 import json, shutil, sys
 from pathlib import Path
 cache, stage = map(Path, sys.argv[1:3])
+# A cached .NET build can still have the local PDB path in its binary.
+for binary in ('build/DualDeskDevices.app/Contents/Helpers/DeskLink', 'build/devices-win/DualDeskDevices.exe'):
+    if (str(Path.home()) + '/').encode() in Path(binary).read_bytes():
+        raise SystemExit('Local path in ' + binary + '. Rebuild from a fresh checkout.')
 for platform, project, app in [
     ('mac', 'Core/bin/Release/net10.0/osx-arm64', 'DeskLink'),
     ('win', 'Windows/bin/Release/net10.0-windows/win-x64', 'DualDeskDevices')

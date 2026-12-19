@@ -11,7 +11,7 @@ stage=$(mktemp -d "$PWD/build/device-stage.XXXXXX")
 app="$stage/DualDeskDevices.app"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Helpers" "$app/Contents/Resources"
 cp Assets/AppIcon.icns "$app/Contents/Resources/AppIcon.icns"
-dotnet publish Devices/Core -c Release -r osx-arm64 --self-contained true -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -o build/device-helper
+dotnet publish Devices/Core -c Release -r osx-arm64 --self-contained true -p:PublishSingleFile=true -p:DebugType=None -p:IncludeNativeLibrariesForSelfExtract=true -o build/device-helper
 cp build/device-helper/DeskLink "$app/Contents/Helpers/DeskLink"
 codesign --force -s - "$app/Contents/Helpers/DeskLink"
 swiftc -parse-as-library -swift-version 5 -target arm64-apple-macos14.0 Devices/Mac/*.swift -o "$app/Contents/MacOS/Devices"
@@ -33,7 +33,7 @@ plutil -insert CFBundleVersion -string "$buildNumber" "$plist"
 plutil -insert DualDeskVersion -string "$version" "$plist"
 codesign --force -s - "$app"
 codesign --verify --strict --deep "$app"
-dotnet publish Devices/Windows -c Release -r win-x64 --self-contained true -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -o build/devices-win
+dotnet publish Devices/Windows -c Release -r win-x64 --self-contained true -p:PublishSingleFile=true -p:DebugType=None -p:IncludeNativeLibrariesForSelfExtract=true -o build/devices-win
 # Leave the previous signed bundle intact for any running process.
 if [[ -d build/DualDeskDevices.app ]]; then
     mv build/DualDeskDevices.app "$stage/previous.app"
