@@ -173,6 +173,7 @@ final class EdgeControl {
     private let cursor = LocalCursor()
     private var redraw: Task<Void,Never>?
     private var lastToken = ""
+    private var sharedPeer = ""
     deinit { stop() }
     private var lastPulse = 0.0
     static var deskflow: Bool {
@@ -205,6 +206,7 @@ final class EdgeControl {
         extended = s.ExtendedInput
         mapping = ShortcutMapping(windowsKey:s.WindowsKey)
         session = s.InputSession
+        sharedPeer = s.Shared==true ? s.Online : ""
         self.side = side
         if let problem = Self.permissionProblem(prompt:false) { cancel(problem); return }
         size = CGSize(width:s.DesktopWidth,height:s.DesktopHeight)
@@ -244,18 +246,25 @@ final class EdgeControl {
             autoreleasepool { self?.pulse() }
         }
     }
+    func checkSecureInput(_ secure:Bool) -> Bool {
+        guard secure, crossing != nil else { return true }
+        cancel("安全输入已接管，已交还本机。")
+        return false
+    }
     private func pulse() {
         guard !session.isEmpty else { return }
         let now = ProcessInfo.processInfo.systemUptime
         guard now-lastPulse < 1, let motion, CGEvent.tapIsEnabled(tap:motion),
               let controls, let keyboard, crossing == nil || (CGEvent.tapIsEnabled(tap:controls) && CGEvent.tapIsEnabled(tap:keyboard)),
-              !IsSecureEventInputEnabled(), !Self.deskflow else { cancel("跨屏被中断或检测到 Deskflow，已交还本机。"); return }
+              !Self.deskflow else { cancel("跨屏被中断或检测到 Deskflow，已交还本机。"); return }
+        guard checkSecureInput(IsSecureEventInputEnabled()) else { return }
         if crossing == nil { cursor.restore() }
         lastPulse = now
         emit("pulse")
     }
     private func emit(_ value:String) { send?("input",value,session) }
     private func enter(_ entry:Crossing) {
+        if motion != nil && IsSecureEventInputEnabled() { restore(); return }
         if motion != nil && !cursor.hide() {
             cancel("无法隐藏或固定本机指针，已停止跨屏。")
             return
@@ -304,15 +313,18 @@ final class EdgeControl {
         keyboard = nil
         session = ""
     }
-    private func cancel(_ message:String) {
+    private func cancel(_ message:String, emergency:Bool=false) {
         let token = session
         releaseInput()
         report?(message)
-        if !token.isEmpty { send?("endInput","",token) }
+        guard !token.isEmpty else { return }
+        if !sharedPeer.isEmpty && !emergency { send?("captureLost",token,sharedPeer) }
+        else { send?("endInput","",token) }
     }
     #if TRIAL
     // No system taps or pointer changes in an isolated replay.
-    func replay(_ type:CGEventType, _ e:CGEvent, display:CGRect, remote:CGSize) -> Bool {
+    func replay(_ type:CGEventType, _ e:CGEvent, display:CGRect, remote:CGSize, shared:Bool=false) -> Bool {
+        sharedPeer = shared ? "peer" : ""
         if session.isEmpty { session = "synthetic"; extended = true; mapping = ShortcutMapping(windowsKey:true); displays = [display]; size = remote }
         return handle(type,e)
     }
@@ -334,6 +346,7 @@ final class EdgeControl {
                !CGEvent.tapIsEnabled(tap:keyboard) { return false }
             cancel("系统暂停了输入监听，已停止跨屏。"); return false
         }
+        if crossing != nil && motion != nil && !checkSecureInput(IsSecureEventInputEnabled()) { return false }
         // A remote move at a seam must never trigger a crossing back.
         if e.getIntegerValueField(.eventSourceUserData)==ReturnedCursor.marker { return false }
         if type == .mouseMoved, let origin {
@@ -409,7 +422,7 @@ final class EdgeControl {
         case .keyDown,.keyUp:
             let code = UInt16(truncatingIfNeeded:e.getIntegerValueField(.keyboardEventKeycode))
             if type == .keyDown { pressed.insert(code) } else { pressed.remove(code) }
-            if code == 53 && (!extended || e.flags.contains([.maskControl,.maskAlternate])) { cancel("已退出跨屏。") }
+            if code == 53 && (!extended || e.flags.contains([.maskControl,.maskAlternate])) { cancel("已退出跨屏。",emergency:true) }
             else if let key = ControlSurface.key(code,extended:extended) {
                 if type == .keyUp || mapping.windowsKey || !e.flags.contains(.maskCommand) {
                     emit("key,\(key),\(type == .keyDown ? 1 : 0)")

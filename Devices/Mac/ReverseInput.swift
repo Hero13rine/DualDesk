@@ -1,4 +1,5 @@
 import AppKit
+import Carbon
 
 struct ReverseStroke: Decodable {
     let Kind:String
@@ -21,7 +22,7 @@ final class MacReceiver {
     private var timer:Timer?
     private let post:(CGEvent)->Void
     private let cursor:ReturnedCursor
-    var cancel:()->Void = {}
+    var cancel:(String)->Void = { _ in }
     init(cursor:ReturnedCursor=ReturnedCursor(),post:@escaping (CGEvent)->Void = { $0.post(tap:.cghidEventTap) }) {
         self.cursor=cursor
         self.post=post
@@ -49,7 +50,11 @@ final class MacReceiver {
         }
         RunLoop.main.add(timer!,forMode:.common)
     }
-    private func fail() { stop(); cancel() }
+    private func fail() {
+        let request=approved
+        stop()
+        cancel(request)
+    }
     func stop() {
         timer?.invalidate()
         timer=nil
@@ -69,6 +74,7 @@ final class MacReceiver {
         let now=ProcessInfo.processInfo.systemUptime
         guard now-arrived<0.5, now-last<1.2, panels != nil || bounds==CGDisplayBounds(CGMainDisplayID()) else { fail(); return }
         last=now
+        if (entered || !batch.Events.isEmpty) && IsSecureEventInputEnabled() { fail(); return }
         if !batch.Events.isEmpty && !AXIsProcessTrusted() { fail(); return }
         for s in batch.Events {
             guard token==batch.Token else { return }

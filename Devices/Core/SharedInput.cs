@@ -8,12 +8,14 @@ public sealed partial class Link
     // V9 peers exchange the same frame. Ownership lasts from enter to leave,
     // independent of the TLS initiator and of the native input adapter.
     record SharedFrame(string Layout,string Nonce,string Token,Stroke[] Events);
-    bool canShare;
+    bool canShare, remoteOffering;
+    long retrySharedAt;
+    bool PadBlocked => Mutual || remoteOffering;
     string nonce="", sharedToken="", owner="";
     long sharedPulse, sharedContact;
     readonly List<Stroke> outgoing=new();
-    bool Mutual => online!="" && Current.AutoInput && Current.AutoReverse;
-    bool Offering => canShare && Mutual && desk!=null && !releasePending && suspended.Count==0 &&
+    bool Mutual => canShare && online!="" && Current.AutoInput && Current.AutoReverse;
+    bool Offering => Mutual && desk!=null && !releasePending && suspended.Count==0 &&
         intent=="" && request=="" && reverseRequest=="" &&
         Current.Grants?.Contains(SendInput)==true && Current.Grants.Contains(ReceiveInput);
     void ResetShared()
@@ -26,6 +28,7 @@ public sealed partial class Link
     }
     void SetShared(bool enabled)
     {
+        retrySharedAt=0;
         ResetShared();
         EndInput();
         StopReverse();
@@ -76,7 +79,9 @@ public sealed partial class Link
             }
             if(!Offering) { ResetShared(); Publish(); }
             if(nonce=="") nonce=Guid.NewGuid().ToString("N");
-            packet=new(Offering ? LayoutId : "",nonce,sharedToken,outgoing.ToArray());
+            // Keep advertising the user's choice while a failed Mac tap backs off.
+            // An empty layout blocks both sides from arming a replacement session.
+            packet=new(Offering && Now>=retrySharedAt ? LayoutId : "",nonce,sharedToken,outgoing.ToArray());
             outgoing.Clear();
         }
         var raw=await wire.Exchange(JsonSerializer.Serialize(packet),ct,8192);

@@ -413,7 +413,9 @@ sealed partial class Dashboard : Window
         options.Children.Add(Row(address,ActionButton("验证新地址并连接", () => link.Run(new("connect",address.Text,id)))));
         Add(new Expander { Header = "设备详情与地址", Content = options });
         var advanced = new StackPanel();
-        if (s.ReverseAvailable && !(peer.AutoInput && peer.AutoReverse) && s.Online==id && !s.InputWanted && s.InputRequest=="" && s.ReverseRequest=="")
+        if (s.Online==id && s.PadBlocked)
+            advanced.Children.Add(Label("窗口控制区暂不可用，请先在两端关闭键鼠共享。"));
+        else if (s.ReverseAvailable && s.Online==id && !s.InputWanted && s.InputRequest=="" && s.ReverseRequest=="")
             advanced.Children.Add(ActionButton("打开 Mac 主屏控制区",()=>{
                 link.Run(new("requestMac","",s.Online));
                 var current=link.View();
@@ -426,7 +428,7 @@ sealed partial class Dashboard : Window
                 advanced.Children.Add(ActionButton((on?"停止":"临时开启")+direction,()=>link.Run(new(on?"pause":"share",direction,id))));
             }
         Add(new Expander { Header = "共享权限与控制区", Content = advanced });
-        advanced.Children.Add(Label("发送至该设备或接收它的数据。勾选后还需开始共享。取消勾选即撤权。取消接收键鼠也会撤销已记住的控制区权限。"));
+        advanced.Children.Add(Label("发送至该设备或接收它的数据。勾选后还需开始共享。打开控制区会同时允许本机发送键鼠输入。取消勾选即撤权。取消接收键鼠也会撤销已记住的控制区权限。"));
         foreach (var feature in s.Features.Where(f=>f is "键鼠输入" or "文本" or "图片"))
         {
             var title = Label(feature);

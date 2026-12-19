@@ -19,7 +19,7 @@ public sealed partial class Link
 
     void ResetSharing()
     {
-        ResetShared(); canShare=false;
+        ResetShared(); canShare=remoteOffering=false; retrySharedAt=0;
         EndInput();
         ClearDesk();
         StopReverse(); reverseAvailable=canCrossMac=restoreReverse=false; lastReady=""; declined="";
@@ -79,7 +79,7 @@ public sealed partial class Link
             sent = queued;
             queued = null;
             var size = intent != "" ? sink?.Desktop?.Invoke() ?? default : default;
-            local = new(new(wanted), clock, sent?.Direction ?? "", sent?.Session ?? "", sent?.Data.Length ?? 0, role, intent, edge, size.Width, size.Height, role=="" ? 5 : 10, answer == "" || Offering ? null : answer, Offering);
+            local = new(new(wanted), clock, sent?.Direction ?? "", sent?.Session ?? "", sent?.Data.Length ?? 0, role, intent, edge, size.Width, size.Height, role=="" ? 5 : inputVersion, answer == "" || Offering ? null : answer, Offering);
         }
         var header = await wire.Exchange(JsonSerializer.Serialize(local,OfferJson), ct);
         var remote = JsonSerializer.Deserialize<Offer>(header) ?? throw new InvalidDataException();
@@ -88,6 +88,9 @@ public sealed partial class Link
             remote.Length < 0 || remote.Length > 0 && (remote.Direction is not ("发送文本" or "发送图片")
                 || remote.Length > Limit(remote.Direction))) throw new InvalidDataException();
 
+        // Negotiate the common input dialect independently of the TLS pairing protocol.
+        if(remote.V>local.V) remote=remote with { V=local.V };
+        bool compatible=remote.V>=9 && (local.R,remote.R) is ("S1","R1") or ("R1","S1");
         lock (gate)
         {
             if (active!=client) return;
@@ -97,20 +100,26 @@ public sealed partial class Link
                 modern=dirty=restore=true;
                 Publish();
             }
-        }
-        bool compatible=local.V>=9 && remote.V>=9 && (local.R,remote.R) is ("S1","R1") or ("R1","S1");
-        lock(gate)
-        {
-            if(client!=active) return;
             if(canShare && !compatible) throw new InvalidDataException();
-            if(compatible && !canShare) { canFit=remote.V>=10; canShare=true; Publish(); }
+            if(compatible && (!canShare || remoteOffering!=remote.B))
+            {
+                // V9 skips both legacy rounds even when just one peer offers sharing.
+                canFit=remote.V>=10;
+                canShare=true;
+                inputAvailable=inputRequests=extendedInput=windowsKey=true;
+                if(!reverseAvailable) restoreReverse=true;
+                reverseAvailable=canCrossMac=true;
+                remoteOffering=remote.B;
+                Publish();
+            }
+            if(!local.B && !remote.B && sharedToken!="") { ResetShared(); Publish(); }
         }
         if(compatible && (local.B || remote.B))
             await SharedRound(client,wire,local,remote,ct);
         else
         {
             await InputRound(client,wire,local,remote,ct);
-            if (local.V>=6 && remote.V>=6 && (local.R,remote.R) is ("S1","R1") or ("R1","S1"))
+            if (remote.V>=6 && (local.R,remote.R) is ("S1","R1") or ("R1","S1"))
             {
                 // A negotiated forward session already exchanged its input frame.
                 if (string.IsNullOrEmpty(local.N) || string.IsNullOrEmpty(remote.N))

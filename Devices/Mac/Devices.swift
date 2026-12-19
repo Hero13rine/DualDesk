@@ -40,9 +40,11 @@ struct StateData: Decodable {
     var Monitors:[MonitorRect] = []
     var Flash = 0
     var ReverseRequest:String?, ReverseToken:String?
+    var PadBlocked:Bool?
     var CanFit:Bool?, LastStop:String?
     var CanShare:Bool?, Shared:Bool?, Across:Bool?
     var MacEdge:Bool?, OnMac:Bool?, CanCrossMac:Bool?
+    var receiverFailure:String { Shared==true ? "captureLost":"stopMac" }
     var macRequest:String { ReverseRequest ?? "" }
     var macToken:String { ReverseToken ?? "" }
     var clipboardStatus: String {
@@ -77,9 +79,9 @@ final class Store: ObservableObject {
     init(trial: URL? = nil) {
         // The tap already releases input on cancellation. Never wait on the UI
         // or re-enter stop() from its own thread.
-        receiver.cancel = { [weak self] in
-            guard let self, let d=self.data else { return }
-            self.send("stopMac",d.macRequest,d.Online)
+        receiver.cancel = { [weak self] request in
+            guard let self, let d=self.data, request==d.macRequest else { return }
+            self.send(d.receiverFailure,request,d.Online)
         }
         observers.append(NotificationCenter.default.addObserver(forName:NSApplication.willTerminateNotification,object:nil,queue:.main) { [weak self] _ in
             self?.receiver.stop()
@@ -132,14 +134,14 @@ final class Store: ObservableObject {
                                (state.MacEdge==true ? peer.AutoReverse : peer.PadTrusted)==true {
                                 if let warning=EdgeControl.permissionProblem(prompt:false) {
                                     self.edgeNotice=warning
-                                    self.send("stopMac",state.macRequest,state.Online)
+                                    self.send(state.receiverFailure,state.macRequest,state.Online)
                                 } else {
                                     self.edgeNotice=""
                                     self.receiver.approve(state.macRequest)
                                 }
                             }
-                            self.receiver.update(state.macRequest,state.macToken,panels:state.MacEdge==true ? state.Board?.local : nil)
                             self.data = state
+                            self.receiver.update(state.macRequest,state.macToken,panels:state.MacEdge==true ? state.Board?.local : nil)
                             self.edgeControl.update(state)
                         }
                     } else if let batch = try? JSONDecoder().decode(ReverseBatch.self,from:buffer[..<i]) {
@@ -537,7 +539,9 @@ struct Home: View {
     @ViewBuilder func permissions(_ p:Peer) -> some View {
         DisclosureGroup("共享权限与控制区") {
             if d.Modern && d.Online==p.Id {
-                if !(p.AutoInput && p.AutoReverse==true) && !d.InputWanted && d.InputAvailable && d.macRequest.isEmpty {
+                if d.PadBlocked==true {
+                    Text("窗口控制区暂不可用，请先在两端关闭键鼠共享。").foregroundStyle(.secondary)
+                } else if !d.InputWanted && d.InputAvailable && d.macRequest.isEmpty {
                     Button("打开 Windows 控制区") { fields.settingsOpen=false; store.send("enableInput","",p.Id) }
                 }
                 ForEach(p.Grants.filter{ $0.hasSuffix("文本") || $0.hasSuffix("图片") },id:\.self) { grant in
@@ -545,7 +549,7 @@ struct Home: View {
                     Button((on ? "停止":"临时开启")+grant) { store.send(on ? "pause":"share",grant,p.Id) }
                 }
             }
-            Text("发送至 \(p.title) 或接收该设备的数据。勾选后还需开始共享。取消勾选即撤权。取消接收键鼠也会撤销已记住的控制区权限。").foregroundStyle(.secondary)
+            Text("发送至 \(p.title) 或接收该设备的数据。勾选后还需开始共享。打开控制区会同时允许本机发送键鼠输入。取消勾选即撤权。取消接收键鼠也会撤销已记住的控制区权限。").foregroundStyle(.secondary)
             Grid(alignment:.leading,horizontalSpacing:30,verticalSpacing:12) {
                 ForEach(d.Features.filter{["文本","图片","键鼠输入"].contains($0)},id:\.self) { feature in
                     GridRow {

@@ -133,6 +133,49 @@ try
             right.View().Board?.FitSide==left.View().Board.FitSide,"fitted mode saved across restart "+run);
         savedToken=left.View().InputSession;
     }
+    // Exercise both roles with a capped input dialect over real loopback TLS.
+    foreach(int version in new[]{3,4,8,9})
+    foreach(bool oldMac in new[]{false,true})
+    {
+        string test=$"V{version} "+(oldMac?"Mac":"Windows");
+        using var m=new Link(Path.Combine(root.FullName,test+"A"),IPAddress.Loopback,"A",49701,49702,
+            sender:true,inputVersion:oldMac?version:10);
+        using var w=new Link(Path.Combine(root.FullName,test+"B"),IPAddress.Loopback,"B",49702,49701,
+            receiver:new InputSink(_=>true){ Desktop=()=>(1280,800) },inputVersion:oldMac?10:version);
+        foreach(var node in new[]{m,w}) {
+            node.Run(new("screens",JsonSerializer.Serialize(new[]{rect})));
+            node.Run(new("add"));
+        }
+        m.Run(new("pair","127.0.0.1"));
+        await Eventually(()=>m.View().Code!="" && m.View().Code==w.View().Code,test+" pair");
+        var newer=oldMac?w:m;
+        var older=oldMac?m:w;
+        newer.Run(new("trustBoth","",newer.View().Ticket));
+        older.Run(new(version==8?"trust":"yes","",older.View().Ticket));
+        await Eventually(()=>m.View().InputAvailable && w.View().InputAvailable,test+" input negotiated");
+        if(version==9) {
+            await Eventually(()=>older.View().PadBlocked && older.View().ReverseAvailable && !older.View().CanFit,
+                test+" one-sided sharing reports pad unavailable on first connection");
+            older.Run(new(oldMac?"enableInput":"requestMac","",newer.View().Id));
+            if(older.View().InputWanted || older.View().ReverseRequest!="" || older.View().Peers.Single().Grants.Length!=0)
+                throw new Exception("blocked pad changed permissions");
+            newer.Run(new("stopKeys","",older.View().Id));
+            await Eventually(()=>!older.View().PadBlocked,test+" pad available after stop");
+            continue;
+        }
+        if(version<5) {
+            m.Run(new("enableInput","",w.View().Id));
+            if(version==4) {
+                await Eventually(()=>w.View().InputRequest!="",test+" manual request");
+                w.Run(new("acceptInput",w.View().InputRequest,m.View().Id));
+            } else w.Run(new("enableInput","",m.View().Id));
+        }
+        await Eventually(()=>m.View().InputSession!="" && m.View().InputSession==w.View().InputSession &&
+            !newer.View().CanShare && !newer.View().PadBlocked && (version<5 || m.View().Edge!="") &&
+            newer.View().Peers.Single() is {AutoInput:true,AutoReverse:true},test+" forward fallback retains preferences");
+        newer.Run(new("endInput","",newer.View().InputSession));
+        await Eventually(()=>!m.View().InputWanted && !w.View().InputWanted,test+" manual stop");
+    }
     var legacyDir = Directory.CreateDirectory(Path.Combine(root.FullName,"legacy")).FullName;
     File.WriteAllText(Path.Combine(legacyDir,"devices.json"),"""
         {"Selected":"","Peers":[{"Id":"one","Name":"Same","Address":"192.0.2.1","Epoch":"a","Alias":"Laptop","Grants":["发送文本"]},
@@ -240,6 +283,8 @@ try
     await Until(()=>a.View().ReverseAvailable && b.View().ReverseAvailable,"reverse capable after reconnect");
     if (a.View().ReverseRequest!="" || b.View().ReverseRequest!="" || reverseEvents.Any(s=>s.X==66) ||
         a.View().Peers.Single().Grants.Length!=0) throw new Exception("reverse control resumed without consent");
+    if(!b.View().Peers.Single().Grants.Contains("发送键鼠输入")) throw new Exception("missing reverse send grant");
+    b.Run(new("deny","发送键鼠输入",aid));
     foreach (string side in new[] {"top","bottom","left","right"})
     {
         a.Run(new("place",side,bid));
@@ -540,7 +585,7 @@ try
         b.View().Board?.Shift==beforeFit && a.View().Board?.Shift==beforeFit,"restore staggered offsets after alignment");
     await Task.Delay(600);
     b.Run(new("requestMacEdge","",aid));
-    await Until(()=>a.View().MacEdge && a.View().ReverseRequest!="","edge request distinct from pad");
+    await Until(()=>a.View().MacEdge && a.View().ReverseRequest!="" && b.View().Peers.Single().Grants.Contains("发送键鼠输入"),"edge request grants send independently of pad");
     a.Run(new("allowMac",a.View().ReverseRequest,bid));
     await Until(()=>b.View().ReverseToken!="","edge approval");
     var macEdgeToken=b.View().ReverseToken;
@@ -586,10 +631,10 @@ try
     await Until(()=>a.View().ReverseRequest!="" && a.View().ReverseToken=="","pad requires its own first opt-in");
     a.Run(new("trustMac",a.View().ReverseRequest,bid));
     await Until(()=>b.View().ReverseToken!="","remember pad");
-    b.Run(new("stopMac",b.View().ReverseRequest,aid));
-    await Until(()=>a.View().ReverseRequest=="","pad closed");
+    b.Run(new("deny","发送键鼠输入",aid));
+    await Until(()=>a.View().ReverseRequest=="" && !b.View().Peers.Single().Grants.Contains("发送键鼠输入"),"sender revocation closes pad");
     b.Run(new("requestMac","",aid));
-    await Until(()=>b.View().ReverseToken!="","pad reopens without asking");
+    await Until(()=>b.View().ReverseToken!="" && b.View().Peers.Single().Grants.Contains("发送键鼠输入"),"explicit reopen restores send grant with trusted pad");
     a.Run(new("deny","接收键鼠输入",bid));
     await Until(()=>b.View().ReverseRequest=="" && !a.View().Peers.Single().PadTrusted,"revoke clears remembered pad");
     foreach(var end in new[]{a,b})
@@ -693,7 +738,8 @@ try
         "reverse revocation stops only input");
     await Until(()=>a.View().CanShare && b.View().CanShare,"mutual input advertised");
     a.Run(new("shareKeys","",bid));
-    await Task.Delay(750);
+    await Until(()=>b.View().PadBlocked && b.View().ReverseAvailable && b.View().InputAvailable,"one-sided sharing blocks pad explicitly");
+    b.Run(new("requestMac","",aid));
     if(b.View().InputRequest!="" || b.View().ReverseRequest!="" || a.View().Shared)
         throw new Exception("one-way trust must not authorize mutual input");
     b.Run(new("shareKeys","",aid));
@@ -728,6 +774,16 @@ try
     await Until(()=>a.View().Shared && b.View().Shared && a.View().InputSession==b.View().ReverseToken &&
         b.View().ReverseToken!=previousToken && b.View().LastStop.Contains("指针") &&
         !a.View().Across && !b.View().OnMac,"capture loss returns to idle without disabling sharing");
+    var lost=a.View().InputSession;
+    a.Run(new("input","enter,0,0",lost));
+    a.Run(new("input","key,65,1",lost));
+    await Until(()=>b.View().Across && events.Last()==new Stroke("key",65,1),"held key before Mac capture loss");
+    a.Run(new("captureLost",lost,bid));
+    await Until(()=>a.View().Shared && a.View().InputSession!=lost && a.View().InputSession==b.View().ReverseToken &&
+        a.View().Peers.Single() is {AutoInput:true,AutoReverse:true} && !b.View().Across &&
+        events.Last()==new Stroke("key",65,0),"Mac interruption releases and restores neutral session");
+    a.Run(new("captureLost",lost,bid));
+    if(!a.View().Shared) throw new Exception("stale capture loss");
     b.Run(new("stopMac",b.View().ReverseRequest,aid,[1]));
     if(!b.View().LastStop.Contains("紧急停止")) throw new Exception("missing local interruption reason");
     await Until(()=>!a.View().Shared && !b.View().Shared && !b.View().Peers.Single().AutoInput && !b.View().Peers.Single().AutoReverse,"Esc stops both directions");

@@ -16,14 +16,14 @@ public sealed record Snapshot(string Name, string Id, string[] Addresses, string
     string Online, int Remaining, Candidate[] Candidates, string Code, string Pending,
     string Ticket, string Selected, PeerView[] Peers, string[] Features, bool Clipboard, string[] Wanted, Dictionary<string,string> Sharing, bool InputAvailable, bool InputWanted, string InputSession, string Edge, int DesktopWidth, int DesktopHeight, bool Across, bool ExtendedInput, bool WindowsKey,
     bool InputRequests, string InputRequest, string RequestedEdge, string PairPlacement, bool Confirmed,
-    bool Modern, Desk? Board, MonitorRect[] Monitors, int Flash, bool ReverseAvailable, string ReverseRequest, string ReverseToken, bool CanCrossMac, bool MacEdge, bool OnMac, bool CanShare=false, bool Shared=false, bool CanFit=false, string LastStop="");
+    bool Modern, Desk? Board, MonitorRect[] Monitors, int Flash, bool ReverseAvailable, string ReverseRequest, string ReverseToken, bool CanCrossMac, bool MacEdge, bool OnMac, bool CanShare=false, bool Shared=false, bool CanFit=false, string LastStop="", bool PadBlocked=false);
 public sealed record PeerView(string Id, string Name, string Address, string Alias, string[] Grants, string Placement, bool AutoInput, string[] Sync, Desk? LastDesk, bool AutoReverse=false, bool PadTrusted=false);
 
 public sealed partial class Link : IDisposable
 {
     const int Port = 49632;
     readonly int targetPort;
-    readonly int protocol;
+    readonly int protocol, inputVersion;
     readonly int windowMs;
     static readonly string[] Features = ["文本", "图片", "文件", "音频", "窗口画面", "屏幕画面", "键鼠输入", "显示交接"];
     readonly object gate = new();
@@ -57,11 +57,12 @@ public sealed partial class Link : IDisposable
     static long Now => Environment.TickCount64;
 
     public Link(string dir, IPAddress? local = null, string? label = null, int port = Port, int remotePort = Port,
-                int protocolVersion = 2, int discoveryMs = 90000, InputSink? receiver = null, bool sender = false)
+                int protocolVersion = 2, int discoveryMs = 90000, InputSink? receiver = null, bool sender = false, int inputVersion = 10)
     {
         sink = receiver;
         role = receiver != null ? "R1" : sender ? "S1" : "";
         protocol = protocolVersion;
+        this.inputVersion = inputVersion is >=3 and <=10 ? inputVersion : throw new ArgumentOutOfRangeException(nameof(inputVersion));
         windowMs = discoveryMs;
         bind = local ?? IPAddress.Any;
         name = Clean(label ?? Environment.MachineName);
@@ -116,7 +117,7 @@ public sealed partial class Link : IDisposable
                 live ? screens.Max(r=>r.Right)-screens.Min(r=>r.X) : width, live ? screens.Max(r=>r.Bottom)-screens.Min(r=>r.Y) : height,
                 live ? owner=="S1" : across, extendedInput, windowsKey,
                 inputRequests, request, requestedEdge, pairPlacement, confirmation?.Task.IsCompletedSuccessfully == true,modern,desk,monitors,flash,reverseAvailable,live ? sharedToken : reverseRequest,
-                live ? sharedToken : reverseToken,canCrossMac,live || macEdge,live ? owner=="R1" : onMac,canShare,live,canFit,lastStop);
+                live ? sharedToken : reverseToken,canCrossMac,live || macEdge,live ? owner=="R1" : onMac,canShare,live,canFit,lastStop,PadBlocked);
         }
     }
 
@@ -160,14 +161,16 @@ public sealed partial class Link : IDisposable
                 if (suspended.Count>0 && cmd.Action is not ("resume" or "suspend" or "screens" or "stop" or "forget" or "deny")) return;
                 if (reverseRequest!="" && cmd.Action is "enableInput" or "always" or "startInput" or "startEdge" or "acceptInput") return;
                 if(sharedToken!="" && cmd.Action is "input" or "macInput") { SharedCommand(cmd); return; }
-                if(Mutual && cmd.Action is "always" or "rememberMac" or "requestMacEdge" or "startEdge" or "enableInput" or "requestMac") return;
+                if(PadBlocked && cmd.Action is "startInput" or "always" or "rememberMac" or "requestMacEdge" or "startEdge" or "enableInput" or "requestMac") return;
                 switch (cmd.Action)
                 {
                     case "shareKeys" when canShare && online!="" && cmd.Id==online && desk!=null && !releasePending:
                         SetShared(true);
                         break;
                     case "captureLost" when sharedToken!="" && cmd.Value==sharedToken && cmd.Id==online:
-                        NoteStop(cmd.Data is [2] ? "Windows 指针离开捕获位置，已交还本机" : "Windows 输入捕获中断，已交还本机");
+                        if(role=="S1") retrySharedAt=Now+1200;
+                        NoteStop(role=="S1" ? "Mac 输入监听或接收中断，已交还本机" :
+                            cmd.Data is [2] ? "Windows 指针离开捕获位置，已交还本机" : "Windows 输入捕获中断，已交还本机");
                         ResetShared();
                         status="已释放键鼠，等待重新跨屏";
                         break;
@@ -298,7 +301,11 @@ public sealed partial class Link : IDisposable
                         EnqueueInput(cmd);
                         return;
                     case "endInput" when cmd.Id == "" || cmd.Id == session:
-                        if (reverseRequest!="" || online!="" && Current.AutoReverse) DisableReverse(); else if (edge!="" || intent=="") DisableInput(); else EndInput();
+                        if (reverseRequest!="") DisableReverse();
+                        else if (edge=="" && intent!="") EndInput();
+                        else if (online!="" && Current.AutoInput && Current.AutoReverse) SetShared(false);
+                        else if (online!="" && Current.AutoReverse) DisableReverse();
+                        else DisableInput();
                         status = "键鼠共享已停止";
                         break;
                     case "startInput" or "startEdge" when inputAvailable && peer != null && peer.Id == online && intent == "":

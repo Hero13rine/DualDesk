@@ -94,10 +94,27 @@ final class SyntheticWindow: NSWindow {
         receiver.simulate(.init(Kind:"move",X:65535,Y:65535))
         precondition(simulated.last?.location==CGPoint(x:899,y:599))
         var invalidated=false
-        receiver.cancel={invalidated=true}
+        receiver.cancel={ request in invalidated=request=="edge" }
         receiver.simulate(.init(Kind:"move",X:65535,Y:0))
         precondition(invalidated && simulated.count==10)
         print("PASS negative Mac origin, last pixel and no injection into screen gaps")
+        var failedRequest=""
+        receiver.cancel={ failedRequest=$0 }
+        receiver.approve("shared")
+        receiver.update("shared","shared")
+        receiver.simulate(.init(Kind:"key",X:65,Y:1))
+        receiver.receive(.init(Token:"shared",Events:[]),arrived:ProcessInfo.processInfo.systemUptime-2)
+        precondition(failedRequest=="shared" && simulated.last?.type == .keyUp)
+        print("PASS stale Mac batch releases held key and reports the interrupted request")
+        receiver.approve("timeout")
+        receiver.update("timeout","timeout")
+        receiver.simulate(.init(Kind:"key",X:65,Y:1))
+        let deadline=Date().addingTimeInterval(3)
+        while failedRequest != "timeout" && Date()<deadline {
+            RunLoop.current.run(until:Date().addingTimeInterval(0.05))
+        }
+        precondition(failedRequest=="timeout" && simulated.last?.type == .keyUp)
+        print("PASS Mac receive watchdog releases held key after heartbeat timeout")
         var visibility:[Bool]=[]
         let parked=ReturnedCursor(cursor:LocalCursor(change:{ _,hide in
             visibility.append(hide); return .success
@@ -410,6 +427,20 @@ final class SyntheticWindow: NSWindow {
             precondition(transcript.count == oldCount + 1 && transcript.last == "endInput")
         }
         print("PASS active tap interruption releases control")
+        func sharedReplay(_ type:CGEventType) -> Bool {
+            event.type=type
+            event.setIntegerValueField(.mouseEventDeltaX,value:1)
+            return edgeControl.replay(type,event,display:local,remote:remote,shared:true)
+        }
+        let count=transcript.count
+        precondition(edgeControl.checkSecureInput(true) && transcript.count==count)
+        precondition(sharedReplay(.mouseMoved) && !edgeControl.checkSecureInput(true) && transcript.last=="captureLost")
+        precondition(sharedReplay(.mouseMoved) && !sharedReplay(.tapDisabledByTimeout) && transcript.last=="captureLost")
+        precondition(sharedReplay(.mouseMoved))
+        event.flags=[.maskControl,.maskAlternate]
+        precondition(sharedReplay(.keyDown) && transcript.last=="endInput")
+        event.flags=[]
+        print("PASS shared secure input idle vs active, tap loss and explicit emergency stop")
         print("PASS isolated Quartz replay, key gating, drag, leave, re-entry and Escape")
         let rect = NSRect(x: 80, y: 100, width: 880, height: 630)
         let window = NSWindow(contentRect: rect, styleMask: [.titled, .resizable], backing: .buffered, defer: false)
@@ -588,6 +619,7 @@ final class SyntheticWindow: NSWindow {
                         MonitorRect(Key:"d",X:2360,Y:-800,W:1800,H:1029)]
                 }
             }
+            precondition(data.receiverFailure == (data.Shared==true ? "captureLost":"stopMac"))
             let view = NSHostingView(rootView: Home(store:store, d:data, showPreferencesInitially:page==13 || page==14).background(Color(nsColor:.windowBackgroundColor)).environment(\.colorScheme,dark ? .dark : .light))
             window.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
             window.contentView = view

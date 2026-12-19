@@ -15,7 +15,8 @@ public sealed partial class Link
     bool restoreReverse;
     string lastReady="";
     string ReverseGrant => role=="S1" ? ReceiveInput : SendInput;
-    bool ReverseEnabled => !Mutual && Current.AutoReverse && Current.Grants?.Contains(ReverseGrant)==true;
+    // A saved two-way choice falls back to the forward path only on older peers.
+    bool ReverseEnabled => !Current.AutoInput && Current.AutoReverse && Current.Grants?.Contains(ReverseGrant)==true;
     string LayoutId => desk==null ? "" : $"{desk.Key}:{desk.Shift.X}:{desk.Shift.Y}"+(desk.FitSide=="" ? "" : ":"+desk.FitSide);
     bool Transition(Stroke s)
     {
@@ -81,6 +82,7 @@ public sealed partial class Link
         if ((cmd.Action=="requestMac" || cmd.Action=="requestMacEdge" && canCrossMac && desk!=null) && role=="R1" && reverseRequest=="" &&
             intent=="" && request=="" && !releasePending)
         {
+            Grant(Current,[SendInput]);
             BeginReverse(cmd.Action=="requestMacEdge");
         }
         else if (cmd.Value!="" && cmd.Value==reverseRequest)
