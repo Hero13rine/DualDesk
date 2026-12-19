@@ -68,6 +68,134 @@ final class SyntheticWindow: NSWindow {
         let app = NSApplication.shared
         app.setActivationPolicy(.accessory)
         inputTrial()
+        var simulated:[CGEvent]=[]
+        let receiver=MacReceiver { simulated.append($0) }
+        receiver.approve("test")
+        receiver.update("test","valid")
+        receiver.receive(.init(Token:"expired",Events:[.init(Kind:"key",X:65,Y:1)]),arrived:ProcessInfo.processInfo.systemUptime)
+        precondition(simulated.isEmpty)
+        receiver.simulate(.init(Kind:"move",X:65535,Y:0))
+        receiver.simulate(.init(Kind:"key",X:17,Y:1))
+        receiver.simulate(.init(Kind:"key",X:67,Y:1))
+        receiver.simulate(.init(Kind:"button",X:1,Y:1))
+        receiver.simulate(.init(Kind:"move",X:30000,Y:40000))
+        receiver.stop()
+        precondition(simulated.map{$0.type} == [.mouseMoved,.flagsChanged,.keyDown,.leftMouseDown,.leftMouseDragged,.leftMouseUp,.keyUp,.flagsChanged])
+        precondition(simulated[2].flags.contains(.maskCommand) && !simulated.last!.flags.contains(.maskCommand))
+        precondition(simulated[2].getIntegerValueField(.keyboardEventKeycode)==8)
+        receiver.stop()
+        precondition(simulated.count==8)
+        print("PASS Mac synthetic reverse pointer, drag, Ctrl+C and release without posting")
+        receiver.approve("edge")
+        receiver.update("edge","session",panels:[CGRect(x:-800,y:-500,width:800,height:600),CGRect(x:0,y:0,width:900,height:600)])
+        receiver.simulate(.init(Kind:"enter",X:0,Y:0))
+        receiver.simulate(.init(Kind:"move",X:0,Y:0))
+        precondition(simulated.last?.location==CGPoint(x:-800,y:-500))
+        receiver.simulate(.init(Kind:"move",X:65535,Y:65535))
+        precondition(simulated.last?.location==CGPoint(x:899,y:599))
+        var invalidated=false
+        receiver.cancel={ request in invalidated=request=="edge" }
+        receiver.simulate(.init(Kind:"move",X:65535,Y:0))
+        precondition(invalidated && simulated.count==10)
+        print("PASS negative Mac origin, last pixel and no injection into screen gaps")
+        var failedRequest=""
+        receiver.cancel={ failedRequest=$0 }
+        receiver.approve("shared")
+        receiver.update("shared","shared")
+        receiver.simulate(.init(Kind:"key",X:65,Y:1))
+        receiver.receive(.init(Token:"shared",Events:[]),arrived:ProcessInfo.processInfo.systemUptime-2)
+        precondition(failedRequest=="shared" && simulated.last?.type == .keyUp)
+        print("PASS stale Mac batch releases held key and reports the interrupted request")
+        receiver.approve("timeout")
+        receiver.update("timeout","timeout")
+        receiver.simulate(.init(Kind:"key",X:65,Y:1))
+        let deadline=Date().addingTimeInterval(3)
+        while failedRequest != "timeout" && Date()<deadline {
+            RunLoop.current.run(until:Date().addingTimeInterval(0.05))
+        }
+        precondition(failedRequest=="timeout" && simulated.last?.type == .keyUp)
+        print("PASS Mac receive watchdog releases held key after heartbeat timeout")
+        var visibility:[Bool]=[]
+        let parked=ReturnedCursor(cursor:LocalCursor(change:{ _,hide in
+            visibility.append(hide); return .success
+        },configure:{ _ in true },associate:{ _ in fatalError("receiver must keep trackpad linked") }),observe:false)
+        let mac=MacReceiver(cursor:parked) { e in
+            precondition(e.getIntegerValueField(.eventSourceUserData)==ReturnedCursor.marker)
+        }
+        mac.approve("seam")
+        mac.update("seam","active",panels:[CGRect(x:0,y:0,width:1280,height:800)])
+        func arrive() {
+            mac.simulate(.init(Kind:"enter",X:0,Y:0))
+            mac.simulate(.init(Kind:"move",X:3200,Y:24000))
+        }
+        func depart() { mac.simulate(.init(Kind:"leave",X:0,Y:0)) }
+        arrive(); depart()
+        parked.activity(ReturnedCursor.marker)
+        precondition(visibility == [true])
+        parked.activity(nil)
+        parked.activity(nil)
+        precondition(visibility == [true,false])
+        arrive(); depart(); arrive(); depart()
+        mac.update("","")
+        mac.stop()
+        precondition(visibility == [true,false,true,false,true,false])
+        print("PASS receiving Mac hides only after return, restores for local input, re-entry and disconnect")
+        let desk=DesktopMap(Source:[
+            MonitorRect(Key:"a",X:0,Y:-800,W:1280,H:800),
+            MonitorRect(Key:"b",X:0,Y:0,W:1280,H:800)],
+            Target:[MonitorRect(Key:"c",X:-1080,Y:0,W:1080,H:1400),
+                    MonitorRect(Key:"d",X:0,Y:0,W:1800,H:900)],
+            Shift:Offset(X:2360,Y:-700),Key:"sample")
+        precondition(desk.seams.count==2)
+        func right(_ y:CGFloat)->Crossing? { desk.entrance(CGPoint(x:1279,y:y),CGPoint(x:10,y:0),livePosition:{nil}) }
+        precondition(right(-750)==nil && right(-699)==nil && right(0)==nil)
+        var walk=right(-300)!
+        precondition(!walk.move(CGPoint(x:1100,y:0),dragging:false))
+        precondition(walk.panel==desk.remote[1])
+        precondition(!walk.move(CGPoint(x:0,y:1200),dragging:false) && walk.point.y<200)
+        precondition(!walk.move(CGPoint(x:-2000,y:0),dragging:true))
+        precondition(walk.panel==desk.remote[0])
+        precondition(walk.move(CGPoint(x:-10,y:0),dragging:false))
+        precondition(walk.display==desk.local[1] && walk.landing.y>190)
+        print("PASS two return seams, negative origin, held button, L-shaped desktop and gaps")
+        for edge in ScreenEdge.allCases {
+            let x=Int(edge.horizontal ? edge.sign*800:0)
+            let y=Int(edge.horizontal ? 0:edge.sign*800)
+            let square=MonitorRect(Key:"test",X:0,Y:0,W:800,H:800)
+            let m=DesktopMap(Source:[square],Target:[square],Shift:Offset(X:x,Y:y),Key:"test")
+            let p=CGPoint(x:400+x/2,y:400+y/2)
+            var crossing=m.entrance(p,CGPoint(x:x,y:y),livePosition:{p})!
+            precondition(crossing.move(CGPoint(x:-x,y:-y),dragging:false))
+            precondition(square.rect.contains(crossing.landing))
+        }
+        print("PASS all four V5 screen entry and return directions")
+        for side in ScreenEdge.allCases {
+            let square=MonitorRect(Key:"a",X:0,Y:0,W:800,H:800)
+            let raw=MonitorRect(Key:"b",X:-100,Y:200,W:side.horizontal ? 800:1600,H:side.horizontal ? 1600:800)
+            let dest=MonitorRect(Key:"b",X:side.horizontal ? Int(side.sign*800):0,Y:side.horizontal ? 0:Int(side.sign*800),W:800,H:800)
+            let map=DesktopMap(Source:[square],Target:[raw],Shift:Offset(X:0,Y:0),Key:"t",FitSide:side.rawValue,Projected:[dest])
+            let p=CGPoint(x:side.horizontal ? 400+side.sign*400:640,y:side.horizontal ? 640:400+side.sign*400)
+            let step=CGPoint(x:side.horizontal ? side.sign*10:0,y:side.horizontal ? 0:side.sign*10)
+            var route=map.entrance(p,step,livePosition:{p})!
+            let values=route.position.split(separator:",")
+            precondition(abs(Double(values[side.horizontal ? 2:1])!/65535-0.8)<0.002)
+            precondition(route.move(CGPoint(x:-step.x,y:-step.y),dragging:false))
+            precondition(abs(route.fraction-0.8)<0.002)
+        }
+        print("PASS fitted Mac edges map both ways at 80 percent across unequal displays")
+
+        let nearby = [Candidate(Name:"Desktop",Address:"192.0.2.21"),Candidate(Name:"Desktop",Address:"192.0.2.22")]
+        var drops = [String]()
+        func drop(_ items:[String],_ candidates:[Candidate],_ side:ScreenEdge) -> Bool {
+            DeviceLayout.drop(items,token:"local",nearby:candidates,side:side) { side,peer in
+                drops.append(side.rawValue + (peer?.Address ?? ""))
+            }
+        }
+        precondition(drop(["local1"],nearby,.right))
+        precondition(!drop(["local"],nearby,.top) && !drop(["other0"],nearby,.left))
+        precondition(!drop(["local0","local1"],nearby,.bottom) && !drop(["local0"],[],.left))
+        precondition(drop(["local"],[],.bottom) && drops == ["right192.0.2.22","bottom"])
+        print("PASS layout drop routing, same names, invalid tokens and repositioning")
         var hides = [Bool](), settings = [Bool]()
         var firstShow = true
         var associations = [Bool]()
@@ -79,20 +207,35 @@ final class SyntheticWindow: NSWindow {
             associations.append($0)
             return associations.count == 2 ? .failure : .success
         })
-        cursor.hide()
-        cursor.hide()
+        precondition(cursor.hide() && cursor.hide())
         cursor.restore()
         cursor.restore()
         cursor.restore()
         precondition(hides == [true,false,false] && settings == [true,false])
         precondition(associations == [false,true,true])
         let fallback = LocalCursor(change:{ _,hide in hides.append(hide); return .failure },configure:{ _ in false })
-        fallback.hide()
+        precondition(!fallback.hide())
         fallback.restore()
         precondition(hides == [true,false,false,true])
+        var steps = [String]()
+        let failedFreeze = LocalCursor(change:{ _, hide in
+            steps.append(hide ? "hide":"show"); return .success
+        },configure:{ _ in true },associate:{ linked in
+            steps.append(linked ? "link":"freeze"); return linked ? .success : .failure
+        })
+        precondition(!failedFreeze.hide())
+        precondition(steps == ["hide","freeze","show"])
+        print("PASS failed cursor capture restores visibility before refusing entry")
         print("PASS background cursor visibility balance, retry and unavailable API fallback")
         let local = CGRect(x:-800,y:-100,width:800,height:600)
         let remote = CGSize(width:1080,height:1920)
+        precondition(CursorRedraw.schedule(on:CGRect(origin:.zero,size:local.size)) == nil)
+        let redraw = CursorRedraw.schedule(on:local)!
+        redraw.cancel()
+        let panel = CursorRedraw.panel
+        precondition(panel.ignoresMouseEvents && panel.styleMask.contains(.nonactivatingPanel))
+        precondition(!panel.canBecomeKey && !panel.canBecomeMain && !panel.isVisible)
+        print("PASS secondary display redraw only, no focus or mouse capture")
         for edge in ScreenEdge.allCases {
             let horizontal = edge.horizontal
             let axis = edge.sign * edge.boundary(local)
@@ -111,6 +254,47 @@ final class SyntheticWindow: NSWindow {
         precondition(ScreenEdge.right.entrance(CGPoint(x:0,y:200),CGPoint(x:1,y:0),
             displays:[local,local.offsetBy(dx:800,dy:0)],remote:remote) == nil)
         print("PASS four edges, negative origins, internal seam, drag guard and return inset")
+        let touching = CGPoint(x:local.minX,y:200)
+        for gap:CGFloat in [13,2,1,0.5,0] {
+            let route = ScreenEdge.left.entrance(touching,CGPoint(x:-14,y:0),displays:[local],remote:remote,
+                                                 livePosition:{ CGPoint(x:local.minX+gap,y:200) })
+            precondition((route != nil) == (gap == 0))
+        }
+        precondition(ScreenEdge.right.entrance(CGPoint(x:-1,y:200),CGPoint(x:1,y:0),
+            displays:[local],remote:remote,livePosition:{ fatalError("unexpected right edge lookup") }) != nil)
+        precondition(ScreenEdge.left.entrance(CGPoint(x:-400,y:200),CGPoint(x:-1,y:0),
+            displays:[local],remote:remote,livePosition:{ fatalError("unexpected interior lookup") }) == nil)
+        print("PASS left contact before capture, unchanged right entry and no interior lookups")
+        let hover = CGEvent(source:nil)!
+        hover.type = .mouseMoved
+        let insets = NSEdgeInsets(top:28,left:0,bottom:67,right:0)
+        hover.location = CGPoint(x:-400,y:499)
+        hover.setIntegerValueField(.mouseEventDeltaY,value:5)
+        let bottom = ScreenEdge.bottom.entrance(hover.location,CGPoint(x:0,y:5),displays:[local],remote:remote)!
+        precondition(bottom.finishSystemHover(hover,from:CGPoint(x:-400,y:495),reserved:insets))
+        precondition(hover.location == CGPoint(x:-400,y:421) && hover.getIntegerValueField(.mouseEventDeltaY) == 0)
+        precondition(bottom.landing.y == 488 && bottom.fraction == 0.5)
+        hover.location = CGPoint(x:-800,y:200)
+        let left = ScreenEdge.left.entrance(hover.location,CGPoint(x:-1,y:0),displays:[local],remote:remote)!
+        hover.setIntegerValueField(.mouseEventDeltaX,value:-3)
+        precondition(!left.finishSystemHover(hover,from:CGPoint(x:-797,y:200),reserved:insets))
+        precondition(hover.getIntegerValueField(.mouseEventDeltaX) == -3)
+        precondition(left.finishSystemHover(hover,from:CGPoint(x:-400,y:490),reserved:insets))
+        precondition(hover.getIntegerValueField(.mouseEventDeltaX) == 0)
+        print("PASS ordinary edge consumed, Dock departure delivered once")
+        precondition(hover.location == CGPoint(x:-800,y:200))
+        precondition(left.finishSystemHover(hover,from:CGPoint(x:-770,y:200),reserved:NSEdgeInsets(top:0,left:60,bottom:0,right:0)))
+        precondition(hover.location == CGPoint(x:-728,y:200) && left.landing.x == -788)
+        for x:CGFloat in [-800,-799,-1] {
+            hover.location = CGPoint(x:x,y:-90)
+            precondition(left.finishSystemHover(hover,from:touching,reserved:insets))
+            precondition(hover.location == CGPoint(x:x,y:-60))
+            hover.location = CGPoint(x:x,y:495)
+            precondition(left.finishSystemHover(hover,from:touching,reserved:insets))
+            precondition(hover.location == CGPoint(x:x,y:421))
+        }
+        print("PASS menu bar and Dock retirement preserve horizontal contact")
+        print("PASS final local hover avoids Dock without shifting entry or return")
         let origin = ReturnOrigin(point:CGPoint(x:2036,y:500),time:10_000_000)
         let sample = CGEvent(source:nil)!
         sample.type = .mouseMoved
@@ -146,6 +330,14 @@ final class SyntheticWindow: NSWindow {
         precondition(!replay(.flagsChanged) && !replay(.mouseMoved,1) && !replay(.keyDown))
         event.flags = []
         precondition(!replay(.flagsChanged) && !replay(.keyDown) && transcript.isEmpty)
+        // Quartz can retain user data when the same event is reused with a zero marker.
+        let incomingMove=CGEvent(mouseEventSource:nil,mouseType:.mouseMoved,mouseCursorPosition:event.location,mouseButton:.left)!
+        incomingMove.flags=[]
+        incomingMove.setIntegerValueField(.mouseEventDeltaX,value:1)
+        incomingMove.setIntegerValueField(.eventSourceUserData,value:ReturnedCursor.marker)
+        precondition(incomingMove.getIntegerValueField(.eventSourceUserData)==ReturnedCursor.marker)
+        precondition(!edgeControl.replay(.mouseMoved,incomingMove,display:local,remote:remote) && transcript.isEmpty)
+        print("PASS remote cursor motion cannot start a second crossing")
         precondition(replay(.mouseMoved,1) && transcript.first == "enter,0,0")
         event.type = .keyDown
         event.setIntegerValueField(.keyboardEventKeycode,value:0)
@@ -220,7 +412,7 @@ final class SyntheticWindow: NSWindow {
         precondition(event.getIntegerValueField(.mouseEventDeltaX) == 0)
         print("PASS original return event delivered at fixed inset without remote delta")
         event.location = CGPoint(x:-1,y:200)
-        precondition(!replay(.keyDown) && replay(.mouseMoved,1))
+        precondition(!replay(.keyDown) && replay(.mouseMoved,1) && transcript.suffix(2).first == "enter,0,0")
         event.type = .keyDown
         event.setIntegerValueField(.keyboardEventKeycode,value:53)
         precondition(replay(.keyDown) && transcript.last == "key,27,1")
@@ -229,12 +421,26 @@ final class SyntheticWindow: NSWindow {
         precondition(replay(.keyDown) && transcript.last == "endInput")
         event.flags = []
         for reason in [CGEventType.tapDisabledByTimeout,.tapDisabledByUserInput] {
-            precondition(replay(.mouseMoved,1))
+            precondition(replay(.mouseMoved,1) && transcript.suffix(2).first == "enter,0,0")
             let oldCount = transcript.count
             precondition(!edgeControl.replay(reason,event,display:local,remote:remote))
             precondition(transcript.count == oldCount + 1 && transcript.last == "endInput")
         }
         print("PASS active tap interruption releases control")
+        func sharedReplay(_ type:CGEventType) -> Bool {
+            event.type=type
+            event.setIntegerValueField(.mouseEventDeltaX,value:1)
+            return edgeControl.replay(type,event,display:local,remote:remote,shared:true)
+        }
+        let count=transcript.count
+        precondition(edgeControl.checkSecureInput(true) && transcript.count==count)
+        precondition(sharedReplay(.mouseMoved) && !edgeControl.checkSecureInput(true) && transcript.last=="captureLost")
+        precondition(sharedReplay(.mouseMoved) && !sharedReplay(.tapDisabledByTimeout) && transcript.last=="captureLost")
+        precondition(sharedReplay(.mouseMoved))
+        event.flags=[.maskControl,.maskAlternate]
+        precondition(sharedReplay(.keyDown) && transcript.last=="endInput")
+        event.flags=[]
+        print("PASS shared secure input idle vs active, tap loss and explicit emergency stop")
         print("PASS isolated Quartz replay, key gating, drag, leave, re-entry and Escape")
         let rect = NSRect(x: 80, y: 100, width: 880, height: 630)
         let window = NSWindow(contentRect: rect, styleMask: [.titled, .resizable], backing: .buffered, defer: false)
@@ -369,23 +575,59 @@ final class SyntheticWindow: NSWindow {
         store.helper.waitUntilExit()
         precondition(store.helper.terminationStatus == 0)
         print("PASS Swift UI to .NET helper startup, add, cancel and clean exit")
-        for page in 0...3 {
-            let dark = page == 1
-            let connected = page >= 2
-            let peer = Peer(Id:"FEDCBA987654",Name:"Desktop",Address:"192.0.2.22",Alias:"",Grants:["接收文本","发送文本","发送键鼠输入"])
-            let data = StateData(Name:"Notebook", Id:"0123456789ABCDEF", Addresses:["192.0.2.15"],
-                Status: connected ? "剪贴板已启用，仅同步新复制的内容" : dark ? "请在两端核对全部字符，一致后分别确认" : "选择添加设备，在两台电脑上打开添加页",
-                Online:connected ? peer.Id : "", Remaining:dark ? 75 : 0, Candidates:[], Code: dark ? "A0BCDE1234" : "",
+        for page in 0...15 {
+            let dark = page == 1 || page == 5 || page == 8 || page == 14
+            let connected = (2...4).contains(page) || page >= 6
+            var peer = Peer(Id:"FEDCBA987654",Name:"Desktop",Address:"192.0.2.22",Alias:"",Grants:["接收文本","发送文本","发送键鼠输入"])
+            if page == 6 { peer.Placement = "left" }
+            var data = StateData(Name:"Notebook", Id:"0123456789ABCDEF", Addresses:["192.0.2.15"],
+                Status: connected ? "剪贴板已启用，仅同步新复制的内容" : page == 5 ? "正在寻找附近设备，也可手动输入 IPv4 地址" : dark ? "请在两端核对全部字符，一致后分别确认" : "选择添加设备，在两台电脑上打开添加页",
+                Online:connected ? peer.Id : "", Remaining:dark && page<7 ? 75 : 0, Candidates:page == 5 ? [Candidate(Name:"Desktop",Address:"192.0.2.22")] : [], Code: page == 1 ? "A0BCDE1234" : "",
                 Pending:"Desktop · 1234567890", Ticket:"", Selected:"", Peers:connected ? [peer] : [], Features:["文本","图片","文件","音频","窗口画面","屏幕画面","键鼠输入","显示交接"],
-                Clipboard:connected,Wanted:connected ? ["接收文本"] : [],Sharing:connected ? ["接收文本":"test"] : [:], InputAvailable:connected, ExtendedInput:connected, WindowsKey:connected, InputWanted:connected, InputSession:connected ? "sample" : "",Edge:page == 3 ? "right" : "")
-            let view = NSHostingView(rootView: Home(store:store, d:data).background(Color(nsColor:.windowBackgroundColor)).environment(\.colorScheme,dark ? .dark : .light))
+                Clipboard:connected,Wanted:connected ? ["接收文本"] : [],Sharing:connected ? ["接收文本":"test"] : [:], PairPlacement:page == 1 ? "left" : "", InputRequests:true, InputAvailable:connected, ExtendedInput:connected, WindowsKey:connected, InputWanted:connected && page < 4, InputSession:connected && page < 4 ? "sample" : "",Edge:page == 3 ? "right" : "")
+            data.Monitors=desk.Source
+            if page>=7 {
+                data.Modern=true
+                data.CanCrossMac=true
+                data.Board=desk
+                data.InputWanted=true
+                data.Edge="right"
+                data.InputSession="sample"
+            }
+            if page>=9 && page<=12 {
+                data.ReverseRequest="trial"
+                data.ReverseToken=page.isMultiple(of:2) ? "session":""
+                data.MacEdge=page>=11
+                data.OnMac=false
+                data.InputWanted=false
+                data.InputSession=""
+                data.Edge=""
+            }
+            if page==7 || page==8 || page>=13 {
+                data.CanShare=true
+                data.Shared=true
+                data.Peers[0].AutoReverse=true
+                data.Peers[0].AutoInput=true
+                data.Across=page==8
+            }
+            if page>=13 {
+                data.CanFit=true
+                data.LastStop="12-20 00:59:11  本机停止了键鼠共享"
+                if page != 13 {
+                    data.Board?.FitSide="right"
+                    data.Board?.Projected=[MonitorRect(Key:"c",X:1280,Y:-800,W:1080,H:1600),
+                        MonitorRect(Key:"d",X:2360,Y:-800,W:1800,H:1029)]
+                }
+            }
+            precondition(data.receiverFailure == (data.Shared==true ? "captureLost":"stopMac"))
+            let view = NSHostingView(rootView: Home(store:store, d:data, showPreferencesInitially:page==13 || page==14).background(Color(nsColor:.windowBackgroundColor)).environment(\.colorScheme,dark ? .dark : .light))
             window.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
             window.contentView = view
             window.setContentSize(rect.size)
             RunLoop.current.run(until: Date().addingTimeInterval(0.6))
             let bitmap = view.bitmapImageRepForCachingDisplay(in:view.bounds)!
             view.cacheDisplay(in:view.bounds, to:bitmap)
-            try bitmap.representation(using:.png, properties:[:])!.write(to:URL(fileURLWithPath:page == 3 ? "build/devices-edge.png" : connected ? "build/devices-clipboard.png" : "build/devices-\(dark).png"))
+            try bitmap.representation(using:.png, properties:[:])!.write(to:URL(fileURLWithPath:page >= 4 ? "build/layout-\(page).png" : page == 3 ? "build/devices-edge.png" : connected ? "build/devices-clipboard.png" : "build/devices-\(dark).png"))
         }
         window.close()
     }

@@ -4,6 +4,11 @@ import AppKit
 struct Peer: Decodable {
     let Id, Name, Address, Alias: String
     let Grants: [String]
+    var Placement = ""
+    var AutoInput = false
+    var AutoReverse:Bool?, PadTrusted:Bool?
+    var Sync:[String] = []
+    var LastDesk:DesktopMap?
     var title: String { Alias.isEmpty ? Name : Alias }
 }
 struct Candidate: Decodable { let Name, Address: String }
@@ -14,11 +19,14 @@ struct StateData: Decodable {
     let Remaining: Int
     let Candidates: [Candidate]
     let Code, Pending, Ticket, Selected: String
-    let Peers: [Peer]
+    var Peers: [Peer]
     let Features: [String]
     var Clipboard = false
     var Wanted: [String] = []
     var Sharing: [String:String] = [:]
+    var PairPlacement = ""
+    var Confirmed = false
+    var InputRequests = false
     var InputAvailable = false
     var ExtendedInput = false
     var WindowsKey = false
@@ -27,6 +35,18 @@ struct StateData: Decodable {
     var Edge = ""
     var DesktopWidth = 0
     var DesktopHeight = 0
+    var Modern = false
+    var Board:DesktopMap?
+    var Monitors:[MonitorRect] = []
+    var Flash = 0
+    var ReverseRequest:String?, ReverseToken:String?
+    var PadBlocked:Bool?
+    var CanFit:Bool?, LastStop:String?
+    var CanShare:Bool?, Shared:Bool?, Across:Bool?
+    var MacEdge:Bool?, OnMac:Bool?, CanCrossMac:Bool?
+    var receiverFailure:String { Shared==true ? "captureLost":"stopMac" }
+    var macRequest:String { ReverseRequest ?? "" }
+    var macToken:String { ReverseToken ?? "" }
     var clipboardStatus: String {
         if Wanted.isEmpty { return "两端开启后，同步新复制的内容。" }
         if Sharing.isEmpty { return "等待另一台电脑开启同步" }
@@ -39,7 +59,9 @@ struct StateData: Decodable {
     var summary: String {
         guard let p = Peers.first(where: { $0.Id == Online }) else { return "未连接 · 暂无共享" }
         var items = Wanted.isEmpty ? [] : [clipboardStatus]
-        if InputWanted { items.append(InputSession.isEmpty ? "等待键鼠" : Edge.isEmpty ? "键鼠控制区已就绪" : "边缘跨屏已开启") }
+        if Shared==true { items.append(OnMac==true ? "正在使用 Windows 键鼠" : Across==true ? "正在使用 Mac 键鼠" : "键鼠共享就绪") }
+        else if !macRequest.isEmpty { items.append(macToken.isEmpty ? "控制请求待确认" : MacEdge==true && OnMac != true ? "Windows 跨屏已就绪" : "Windows 正在控制 Mac") }
+        if Shared != true && InputWanted { items.append(InputSession.isEmpty ? "等待键鼠" : Edge.isEmpty ? "键鼠控制区已就绪" : "边缘跨屏已开启") }
         return p.title + " · 已连接 · " + (items.isEmpty ? "暂无共享" : items.joined(separator:"、"))
     }
 }
@@ -49,33 +71,52 @@ final class Store: ObservableObject {
     @Published var error = false
     @Published var edgeNotice = ""
     private let edgeControl = EdgeControl()
+    private let receiver = MacReceiver()
     private let bridge = PasteboardBridge()
     private let writes = DispatchQueue(label:"DualDesk.pipe")
     private var observers: [NSObjectProtocol] = []
     let helper = Process(), input = Pipe(), output = Pipe()
     init(trial: URL? = nil) {
-        edgeControl.send = { [weak self] in self?.send($0,$1,$2) }
-        edgeControl.report = { [weak self] in self?.edgeNotice = $0 }
-        for event in [NSApplication.didChangeScreenParametersNotification, NSApplication.willTerminateNotification] {
-            observers.append(NotificationCenter.default.addObserver(forName:event,object:nil,queue:.main) { [weak self] _ in
-                guard let self, self.data?.Edge.isEmpty == false else { return }
-                self.send("endInput")
-            })
+        // The tap already releases input on cancellation. Never wait on the UI
+        // or re-enter stop() from its own thread.
+        receiver.cancel = { [weak self] request in
+            guard let self, let d=self.data, request==d.macRequest else { return }
+            self.send(d.receiverFailure,request,d.Online)
         }
+        observers.append(NotificationCenter.default.addObserver(forName:NSApplication.willTerminateNotification,object:nil,queue:.main) { [weak self] _ in
+            self?.receiver.stop()
+        })
+        edgeControl.send = { [weak self] in self?.write($0,$1,$2,nil) }
+        edgeControl.report = { [weak self] message in
+            DispatchQueue.main.async { self?.edgeNotice = message }
+        }
+        observers.append(NotificationCenter.default.addObserver(forName:NSApplication.didChangeScreenParametersNotification,object:nil,queue:.main) { [weak self] _ in
+            self?.updateScreens()
+        })
         bridge.publish = { [weak self] direction, session, bytes in
             self?.send(bytes == nil ? "skip" : "copy", direction, session, bytes)
         }
-        let stop: (Notification) -> Void = { [weak self] _ in self?.send("pauseAll") }
-        for event in [NSWorkspace.willSleepNotification, NSWorkspace.sessionDidResignActiveNotification,
-                      NSWorkspace.screensDidSleepNotification] {
-            observers.append(NSWorkspace.shared.notificationCenter.addObserver(forName:event,object:nil,queue:.main,using:stop))
+        func observe(_ center:NotificationCenter,_ name:Notification.Name,_ reason:String,_ pause:Bool) {
+            observers.append(center.addObserver(forName:name,object:nil,queue:.main) { [weak self] _ in
+                self?.send(pause ? "suspend":"resume",reason)
+                if !pause { self?.updateScreens() }
+            })
         }
-        observers.append(DistributedNotificationCenter.default().addObserver(forName:.init("com.apple.screenIsLocked"),object:nil,queue:.main,using:stop))
+        let workspace=NSWorkspace.shared.notificationCenter
+        for (off,on,reason) in [(NSWorkspace.willSleepNotification,NSWorkspace.didWakeNotification,"sleep"),
+                                (NSWorkspace.sessionDidResignActiveNotification,NSWorkspace.sessionDidBecomeActiveNotification,"session"),
+                                (NSWorkspace.screensDidSleepNotification,NSWorkspace.screensDidWakeNotification,"screens")] {
+            observe(workspace,off,reason,true)
+            observe(workspace,on,reason,false)
+        }
+        observe(DistributedNotificationCenter.default(),.init("com.apple.screenIsLocked"),"lock",true)
+        observe(DistributedNotificationCenter.default(),.init("com.apple.screenIsUnlocked"),"lock",false)
         helper.executableURL = trial ?? Bundle.main.bundleURL.appendingPathComponent("Contents/Helpers/DeskLink")
         if trial != nil { helper.arguments = ["--trial"] }
         helper.standardInput = input
         helper.standardOutput = output
         do { try helper.run() } catch { self.error = true; return }
+        if trial==nil { updateScreens() }
         DispatchQueue.global().async { [self] in
             var buffer = Data()
             while true {
@@ -86,29 +127,62 @@ final class Store: ObservableObject {
                     if let state = try? JSONDecoder().decode(StateData.self, from: buffer[..<i]) {
                         DispatchQueue.main.async {
                             self.bridge.update(state.Sharing)
+                            if state.Flash != (self.data?.Flash ?? 0) { identifyMac(state.Monitors) }
+                            if !state.macToken.isEmpty, state.macToken != self.data?.macToken,
+                               let peer=state.Peers.first(where:{$0.Id==state.Online}),
+                               peer.Grants.contains("接收键鼠输入"),
+                               (state.MacEdge==true ? peer.AutoReverse : peer.PadTrusted)==true {
+                                if let warning=EdgeControl.permissionProblem(prompt:false) {
+                                    self.edgeNotice=warning
+                                    self.send(state.receiverFailure,state.macRequest,state.Online)
+                                } else {
+                                    self.edgeNotice=""
+                                    self.receiver.approve(state.macRequest)
+                                }
+                            }
                             self.data = state
+                            self.receiver.update(state.macRequest,state.macToken,panels:state.MacEdge==true ? state.Board?.local : nil)
                             self.edgeControl.update(state)
                         }
+                    } else if let batch = try? JSONDecoder().decode(ReverseBatch.self,from:buffer[..<i]) {
+                        let arrived=ProcessInfo.processInfo.systemUptime
+                        DispatchQueue.main.async { self.receiver.receive(batch,arrived:arrived) }
                     } else if let item = try? JSONDecoder().decode(Incoming.self, from:buffer[..<i]) {
                         DispatchQueue.main.async { self.bridge.receive(item) }
                     }
                     buffer.removeSubrange(...i)
                 }
             }
-            DispatchQueue.main.async { self.edgeControl.stop(); self.bridge.update([:]); self.error = true; self.data = nil }
+            DispatchQueue.main.async { self.receiver.stop(); self.edgeControl.stop(); self.bridge.update([:]); self.error = true; self.data = nil }
+        }
+    }
+    func updateScreens() {
+        if let json=try? JSONEncoder().encode(MonitorRect.current()) {
+            send("screens",String(decoding:json,as:UTF8.self))
         }
     }
     func send(_ action: String, _ value: String = "", _ id: String = "", _ bytes: Data? = nil) {
-        if ["endInput","pauseAll","stop","connect"].contains(action)
+        if action=="allowMac" || action=="trustMac" {
+            guard !value.isEmpty, value==data?.macRequest, id==data?.Online else { return }
+            if let warning=EdgeControl.permissionProblem(prompt:true) { edgeNotice=warning; return }
+            edgeNotice=""
+            receiver.approve(value)
+        }
+        if ["stopKeys","suspend","endInput","pauseAll","stop","connect","stopMac","disableMac"].contains(action)
+            || (action=="forget" || action=="deny" && value=="接收键鼠输入") && id==data?.Online { receiver.stop() }
+        if ["stopKeys","suspend","endInput","pauseAll","stop","connect"].contains(action)
             || (action == "forget" || action == "deny" && value == "发送键鼠输入") && id == data?.Online {
             edgeControl.stop()
         }
-        if ["pauseClipboard","pauseAll","stop","connect","forget"].contains(action) { bridge.update([:]) }
+        if ["suspend","pauseClipboard","pauseAll","stop","connect","forget"].contains(action) { bridge.update([:]) }
         if ["deny","pause"].contains(action), id == data?.Online {
             var sessions = data?.Sharing ?? [:]
             sessions.removeValue(forKey:value)
             bridge.update(sessions)
         }
+        write(action,value,id,bytes)
+    }
+    private func write(_ action:String, _ value:String, _ id:String, _ bytes:Data?) {
         writes.async { [self] in
             guard helper.isRunning else { return }
             do {
@@ -117,7 +191,7 @@ final class Store: ObservableObject {
                 var line = try JSONEncoder().encode(message)
                 line.append(10)
                 try input.fileHandleForWriting.write(contentsOf: line)
-            } catch { DispatchQueue.main.async { self.edgeControl.stop(); self.bridge.update([:]); self.error = true } }
+            } catch { DispatchQueue.main.async { self.receiver.stop(); self.edgeControl.stop(); self.bridge.update([:]); self.error = true } }
         }
     }
 }
@@ -135,8 +209,8 @@ final class Store: ObservableObject {
                     ContentUnavailableView("无法启动设备服务", systemImage: "exclamationmark.triangle",
                         description: Text("请检查是否重复启动、端口被占用或无法读取本机配置。"))
                 } else { ProgressView("正在启动设备服务") }
-            }.frame(minWidth: 780, minHeight: 550)
-        }.defaultSize(width: 880, height: 630).windowToolbarStyle(.unified)
+            }.frame(minWidth: 850, minHeight: 610)
+        }.defaultSize(width: 1030, height: 740).windowToolbarStyle(.unified)
         MenuBarExtra("DualDesk", systemImage: "rectangle.connected.to.line.below") {
             Text(store.data?.summary ?? "设备服务未就绪")
             Button("打开设备中心") { openWindow(id:"home"); NSApp.activate(ignoringOtherApps:true) }
@@ -152,11 +226,11 @@ final class Store: ObservableObject {
 #endif
 
 final class Fields: ObservableObject {
-    @Published var inputMode = ""
     @Published var selection: String? = ""
     @Published var address = ""
     @Published var alias = ""
     @Published var remove = false
+    @Published var settingsOpen=false
 }
 
 struct Home: View {
@@ -164,16 +238,17 @@ struct Home: View {
     let d: StateData
     @Environment(\.colorScheme) var scheme
     @StateObject var fields = Fields()
+    var showPreferencesInitially=false
     var railColor: Color { scheme == .dark ? .white : .black }
-    var peer: Peer? { d.Peers.first { $0.Id == fields.selection } }
+    var peer: Peer? { d.Peers.first { $0.Id == (fields.selection?.isEmpty != false ? d.Online : fields.selection) } }
 
     var body: some View {
         NavigationSplitView {
             VStack(alignment:.leading,spacing:14) {
-                Label("DualDesk", systemImage:"rectangle.connected.to.line.below")
-                    .font(.title3.bold()).padding(.bottom,6)
-                navItem("", "本机与设置", "desktopcomputer", "")
-                Text("可信设备").font(.caption.bold()).foregroundStyle(.secondary)
+                Label("DualDesk", systemImage:"rectangle.on.rectangle.angled")
+                    .font(.system(size:19,weight:.bold,design:.rounded)).padding(.bottom,6)
+                navItem("", "我的桌面", "square.grid.2x2", d.Name)
+                Text("我的设备").font(.caption.bold()).foregroundStyle(.secondary)
                 ScrollView {
                     VStack(alignment:.leading, spacing:6) {
                         if d.Peers.isEmpty {
@@ -181,11 +256,17 @@ struct Home: View {
                                 .fixedSize(horizontal:false,vertical:true)
                         }
                         ForEach(d.Peers, id: \.Id) { p in
-                            navItem(p.Id,p.title,"laptopcomputer",
-                                (d.Online == p.Id ? "已连接" : "离线") + " · " + p.Id.prefix(8))
+                            navItem(p.Id,p.title,"desktopcomputer",
+                                d.Online == p.Id ? "已连接" : "离线")
                         }
                     }.frame(maxWidth:.infinity,alignment:.leading)
                 }
+                Divider()
+                Button { fields.settingsOpen=true } label: {
+                    Label("设置",systemImage:"gearshape").frame(maxWidth:.infinity,alignment:.leading)
+                        .padding(10).background(Color.accentColor.opacity(fields.settingsOpen ? 0.15:0),in:RoundedRectangle(cornerRadius:10))
+                        .contentShape(Rectangle())
+                }.buttonStyle(.plain).keyboardShortcut(",")
                 if peer != nil && d.Online.isEmpty && d.Remaining == 0 {
                     Button { fields.address = ""; store.send("add") } label: {
                         Label("添加设备",systemImage:"plus").frame(maxWidth:.infinity)
@@ -197,69 +278,75 @@ struct Home: View {
                 .navigationSplitViewColumnWidth(min: 185, ideal: 208)
         } detail: {
             ScrollView {
-                VStack(alignment:.leading, spacing:18) {
+                VStack(alignment:.leading, spacing:14) {
                     HStack {
-                        Label(d.summary, systemImage: d.Online.isEmpty ? "link.badge.plus" : "link")
-                            .font(.headline)
+                        Circle().fill(d.Online.isEmpty ? Color.secondary : .green).frame(width:9,height:9)
+                        Text(d.Peers.first(where:{$0.Id==d.Online})?.title ?? "未连接").font(.system(size:20,weight:.semibold,design:.rounded)).lineLimit(1)
+                        if !d.Online.isEmpty {
+                            Label("已加密连接",systemImage:"lock.fill").font(.caption).foregroundStyle(.secondary)
+                        }
                         Spacer()
                         if !d.Online.isEmpty || !d.Selected.isEmpty && d.Remaining == 0 {
-                            Button("停止并断开") { store.send("stop") }
+                            Button("断开连接") { store.send("stop") }.buttonStyle(.borderless).foregroundStyle(.secondary)
                         }
                     }
-                    Text(d.Status).foregroundStyle(.secondary).textSelection(.enabled)
+                    if !d.macRequest.isEmpty && d.macToken.isEmpty {
+                        VStack(alignment:.leading,spacing:8) {
+                            Text(d.MacEdge==true ? "允许这台电脑跨屏控制 Mac？" : "允许这台电脑通过控制区操作 Mac？").font(.headline)
+                            Text("仅对当前配对设备生效。以后无需重复确认，可在本机关闭。")
+                            if !store.edgeNotice.isEmpty { Text(store.edgeNotice).foregroundStyle(.orange) }
+                            HStack {
+                                Button("允许并记住") { store.send("trustMac",d.macRequest,d.Online) }.buttonStyle(.borderedProminent)
+                                Button("拒绝") { store.send("stopMac",d.macRequest,d.Online) }
+                            }
+                        }.padding(12).background(.blue.opacity(0.08),in:RoundedRectangle(cornerRadius:10))
+                    } else if !d.macToken.isEmpty && d.MacEdge != true {
+                        Button("停止 Windows 窗口控制") { store.send("stopMac",d.macRequest,d.Online) }
+                    }
+                    if fields.settingsOpen && d.Remaining==0 {
+                        preferences
+                    } else if d.Remaining==0 {
+                        DeskView(store:store,d:d,offline:d.Online.isEmpty ? peer?.LastDesk:nil)
+                    }
+                    if d.Online.isEmpty || !d.Modern || ["失败","异常","超时","拒绝","无法","不兼容"].contains(where:{d.Status.contains($0)}) {
+                        Text(d.Status).font(.callout).foregroundStyle(.secondary).textSelection(.enabled)
+                    }
                     if d.Remaining > 0 { adding }
-                    else if let p = peer { settings(p) }
-                    else { local }
-                }.frame(maxWidth:660, alignment:.leading).padding(28)
-            }.navigationTitle(d.Remaining > 0 ? "添加设备" : peer?.title ?? "设备中心")
+                    else if !fields.settingsOpen {
+                        if let p=peer { primary(p) } else { local }
+                    }
+                }.frame(maxWidth:.infinity, alignment:.leading).padding(24)
+            }.id(fields.settingsOpen).navigationTitle(d.Remaining > 0 ? "添加设备" : fields.settingsOpen ? "设置":"我的桌面")
         }
-        .onAppear { if !d.Online.isEmpty { fields.selection = d.Online } }
+        .onAppear { fields.selection = d.Online.isEmpty ? d.Selected : d.Online; fields.settingsOpen=showPreferencesInitially }
         .onChange(of: d.Online) { _, id in if !id.isEmpty { fields.selection = id } }
-        .onChange(of: fields.selection) { _,_ in fields.address = ""; fields.alias = peer?.Alias ?? "" }
+        .onChange(of: fields.selection) { _,_ in fields.address = ""; fields.alias = peer?.Alias ?? ""; store.edgeNotice = "" }
         .onChange(of: d.Remaining > 0) { _,_ in fields.address = "" }
         .onDisappear { if d.Remaining > 0 { store.send("stop") } }
     }
 
     func navItem(_ id:String, _ title:String, _ symbol:String, _ subtitle:String) -> some View {
-        Button { fields.selection = id } label: {
+        Button { fields.settingsOpen=false; fields.selection = id } label: {
             HStack {
-                Image(systemName:symbol).foregroundStyle(.blue)
+                Image(systemName:symbol).foregroundStyle(Color.accentColor)
                 VStack(alignment:.leading,spacing:3) {
                     Text(title).lineLimit(1)
                     if !subtitle.isEmpty { Text(subtitle).font(.caption).foregroundStyle(.secondary) }
                 }
                 Spacer()
-            }.padding(10).background(Color.blue.opacity(fields.selection == id ? 0.16 : 0),
+            }.padding(10).background(Color.blue.opacity(!fields.settingsOpen && fields.selection == id ? 0.16 : 0),
                                       in:RoundedRectangle(cornerRadius:10)).contentShape(Rectangle())
         }.buttonStyle(.plain)
     }
 
     var local: some View {
         VStack(alignment:.leading, spacing:20) {
-            HStack(spacing:20) {
-                Image(systemName:"macbook").font(.system(size:52)).foregroundStyle(.tint)
-                VStack(alignment:.leading,spacing:6) {
-                    Text(d.Name).font(.title.bold())
-                    Text("本机  ·  " + d.Id.prefix(12)).monospaced().textSelection(.enabled)
-                }
-            }.frame(maxWidth:.infinity,alignment:.leading).padding(24)
-                .background(LinearGradient(colors:[.blue.opacity(0.15),.teal.opacity(0.075)],startPoint:.topLeading,endPoint:.bottomTrailing), in:RoundedRectangle(cornerRadius:18))
-            Text("连接与隐私").font(.title3.bold())
-            Label("仅在添加设备时公开本机名称，限时 90 秒。",systemImage:"antenna.radiowaves.left.and.right")
-            Label("配对后默认关闭所有权限。断开后可添加另一台设备。",systemImage:"lock.shield")
-            Label("选择已连接的设备，两端分别开始共享新复制的文本或图片。",systemImage:"info.circle")
+            Text(d.Online.isEmpty ? "把另一台电脑连到这张桌面" : "选择侧栏里的电脑管理共享").font(.title3.bold())
+            Text("配对一次，记住屏幕布局和已启用的功能。").foregroundStyle(.secondary)
             if d.Online.isEmpty {
                 Button { store.send("add") } label: {
                     Label("添加设备",systemImage:"plus").padding(.horizontal,12)
                 }.buttonStyle(.borderedProminent).controlSize(.large).keyboardShortcut("n")
-            }
-            Divider()
-            Text("可配置的功能").font(.headline)
-            LazyVGrid(columns:[GridItem(.adaptive(minimum:105))],spacing:10) {
-                ForEach(d.Features,id:\.self) { item in
-                    Text(item).frame(maxWidth:.infinity).padding(.vertical,10)
-                        .background(.quaternary.opacity(0.5),in:RoundedRectangle(cornerRadius:10))
-                }
             }
         }
     }
@@ -267,19 +354,25 @@ struct Home: View {
     @ViewBuilder var adding: some View {
         Text("剩余 \(d.Remaining) 秒").monospacedDigit()
         if !d.Code.isEmpty {
-            VStack(spacing:18) {
-                Text(d.Pending).font(.headline)
-                Text(d.Code).font(.system(size:34, weight:.medium, design:.monospaced)).tracking(4)
-                Button("两端一致，确认配对") { store.send("yes","",d.Ticket) }
-                    .buttonStyle(.borderedProminent).controlSize(.large)
-            }.frame(maxWidth:.infinity).padding(28).background(.blue.opacity(0.09),in:RoundedRectangle(cornerRadius:18))
+            PairConfirmation(d:d) { side,choice,text in
+                if choice != "yes" { store.edgeNotice=EdgeControl.permissionProblem(prompt:true) ?? "" }
+                store.send(choice,side,d.Ticket,text ? Data([1]):nil)
+            }.id(d.Ticket)
         } else {
             Text("本机地址  " + d.Addresses.joined(separator:"  ")).textSelection(.enabled)
             Text("附近的电脑").font(.title3.bold())
             if d.Candidates.isEmpty { Text("还没发现设备。请在对方电脑上也打开添加页。").foregroundStyle(.secondary) }
-            ForEach(d.Candidates,id:\.Address) { item in
-                HStack { Text(item.Name); Text(item.Address).foregroundStyle(.secondary); Spacer()
-                    Button("配对") { store.send("pair",item.Address) }
+            if !d.Candidates.isEmpty {
+                ForEach(d.Candidates,id:\.Address) { candidate in
+                    HStack {
+                        Image(systemName:"desktopcomputer").font(.title2).foregroundStyle(.blue)
+                        VStack(alignment:.leading,spacing:3) {
+                            Text(candidate.Name).font(.headline)
+                            Text(candidate.Address).font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+                        }
+                        Spacer()
+                        Button("配对") { store.send("pair",candidate.Address) }.buttonStyle(.borderedProminent)
+                    }.padding(14).background(.primary.opacity(0.05),in:RoundedRectangle(cornerRadius:12))
                 }
             }
             DisclosureGroup("手动连接") {
@@ -291,57 +384,127 @@ struct Home: View {
         Button("拒绝并取消") { store.send("cancel","",d.Ticket) }.keyboardShortcut(.cancelAction)
     }
 
-    @ViewBuilder func settings(_ p: Peer) -> some View {
-        GroupBox {
+    func keyboard(_ p: Peer) -> some View {
+        let placement = d.InputWanted ? d.Edge : p.Placement
+        let side = ScreenEdge(rawValue:placement)
+        let waiting = d.InputWanted && d.InputSession.isEmpty
+        return VStack(alignment:.leading, spacing:10) {
+            HStack {
+                Label(d.InputWanted && side == nil ? "窗口控制区" : "设备布局与键鼠",systemImage:"rectangle.connected.to.line.below").font(.title3.bold())
+                Spacer()
+                if d.InputWanted {
+                    Button(waiting ? "取消等待" : "停止键鼠共享") { store.send("endInput") }
+                } else {
+                    Button(d.InputRequests ? "请求跨屏" : "开启跨屏") {
+                        store.edgeNotice = ""
+                        if let problem = EdgeControl.permissionProblem(prompt:true) { store.edgeNotice = problem }
+                        else { store.send("enableInput",placement,p.Id) }
+                    }.buttonStyle(.borderedProminent).disabled(side == nil)
+                }
+            }
+            if !d.InputWanted {
+                Text("拖动设备或点击方位，位置自动保存。共享前请退出 Deskflow。").foregroundStyle(.secondary)
+            } else if waiting {
+                Text(d.InputRequests ? "请在 Windows 上同意本次键鼠请求。" : "请在旧版 Windows 上开启键鼠共享。")
+            }
+            if !d.InputWanted || side != nil {
+                DeviceLayout(local:d.Name,remote:p.title,placement:placement,locked:d.InputWanted) { side,_ in
+                    store.edgeNotice = ""
+                    store.send("place",side.rawValue,p.Id)
+                }
+            }
+            if let side {
+                Text("从 Mac 最" + side.title + "侧进入 Windows，沿原路返回。键盘随指针切换，按 \(d.ExtendedInput ? "Control + Option + Esc" : "Esc") 停止。关闭面板仍可跨屏。")
+            }
+            if !store.edgeNotice.isEmpty { Text(store.edgeNotice).foregroundStyle(.orange) }
+            if !d.InputWanted {
+                Button(d.InputRequests ? "请求窗口控制区" : "开启窗口控制区") {
+                    store.edgeNotice = ""
+                    store.send("enableInput","",p.Id)
+                }.help("在本窗口内操作整个 Windows 桌面，无需摆放设备。")
+                Text("两种方式都能控制整个 Windows 桌面。窗口控制区无需配置布局。").font(.caption).foregroundStyle(.secondary)
+            }
+            if !d.InputSession.isEmpty && d.Edge.isEmpty {
+                Text("请看对方屏幕操作，控制区对应整个 Windows 桌面。移出或按 Esc 停止。")
+                InputPad(store:store,session:d.InputSession,extended:d.ExtendedInput,windowsKey:d.WindowsKey).frame(height:200)
+            }
+            if d.InputWanted {
+                Text(d.WindowsKey ? "控制 Windows 时，⌘ 对应 Win，Control 对应 Ctrl，Option 对应 Alt。松开按键再跨屏。" :
+                    "接收端需更新才能使用 Win 键。Control 对应 Ctrl，⌘ 组合键暂停转发。").foregroundStyle(.secondary)
+            }
+        }.padding(16).background(.blue.opacity(0.06),in:RoundedRectangle(cornerRadius:14))
+    }
+
+    @ViewBuilder var preferences:some View {
+        HStack {
+            Text("设置").font(.largeTitle.bold())
+            Spacer()
+            Button("返回桌面") { fields.settingsOpen=false }.keyboardShortcut(.cancelAction)
+        }
+        VStack(alignment:.leading,spacing:14) {
+            Label("通用",systemImage:"gearshape").font(.headline)
+            LoginSetting()
+            if let note=d.LastStop,!note.isEmpty {
+                Divider()
+                Text("最近一次中断").font(.headline)
+                Text(note).foregroundStyle(.secondary).textSelection(.enabled)
+            }
+        }.frame(maxWidth:.infinity,alignment:.leading).padding(16)
+            .background(.background,in:RoundedRectangle(cornerRadius:14))
+        if let p=peer {
+            VStack(alignment:.leading,spacing:16) {
+                Label(p.title,systemImage:"desktopcomputer").font(.title3.bold())
+                if d.Online==p.Id, let map=d.Board {
+                    if d.CanFit==true {
+                        Picker("跨屏方式",selection:Binding(get:{map.fitted},set:{
+                            store.send("alignment",$0 ? "fit":"custom",p.Id)
+                        })) {
+                            Text("两端对齐").tag(true)
+                            Text("自定义").tag(false)
+                        }.pickerStyle(.segmented)
+                        Text(map.fitted ? "沿相邻边按比例跨屏。切回自定义可恢复原来的错位排列。" :
+                            "按画板上的位置跨屏，只有绿色接缝可以通过。拖动屏幕组调整位置。")
+                            .foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)
+                    } else { Text("两台电脑都升级后可选择跨屏方式。").foregroundStyle(.secondary) }
+                    Divider()
+                }
+                deviceOptions(p)
+            }.padding(16).background(.background,in:RoundedRectangle(cornerRadius:14))
+        } else { Text("从侧栏选择一台设备，再打开设置管理它的权限和地址。").foregroundStyle(.secondary) }
+    }
+
+    @ViewBuilder func primary(_ p: Peer) -> some View {
+        if d.Online==p.Id && d.Modern {
+            SharingControls(store:store,d:d,p:p)
+        }
+        if d.Online != p.Id {
+            HStack { Text(p.title).font(.headline); Spacer(); Button("连接") { store.send("connect","",p.Id) }.buttonStyle(.borderedProminent) }
+        }
+        if d.Online == p.Id && d.InputAvailable && (!d.Modern || d.InputWanted && d.Edge.isEmpty) {
+            keyboard(p).id(p.Id)
+        }
+        if !d.Modern && d.Online==p.Id { legacyClipboard(p) }
+    }
+    @ViewBuilder func deviceOptions(_ p:Peer) -> some View {
+        DisclosureGroup("设备详情与地址") {
             VStack(alignment:.leading,spacing:10) {
                 HStack {
                     Text(p.Name).font(.headline)
                     Text(p.Id.prefix(12)).monospaced().textSelection(.enabled)
                     Spacer()
-                    if d.Online != p.Id { Button("连接") { store.send("connect","",p.Id) }.buttonStyle(.borderedProminent) }
+
                 }
-                DisclosureGroup("备注与地址 · " + p.Address) {
+                VStack(alignment:.leading) {
+                    Text(p.Address).monospaced().textSelection(.enabled)
                     HStack { TextField("仅本机可见的备注",text:$fields.alias); Button("保存备注") { store.send("alias",fields.alias,p.Id) } }
                     HStack { TextField("新的 IPv4 地址",text:$fields.address); Button("验证并连接") { store.send("connect",fields.address,p.Id) }.disabled(fields.address.isEmpty) }
                 }
             }.padding(10)
         }
-        if d.Online == p.Id && d.InputAvailable {
-            VStack(alignment:.leading,spacing:10) {
-                HStack {
-                    Label("键鼠控制",systemImage:"keyboard").font(.title3.bold())
-                    Spacer()
-                    Button(d.InputWanted ? (d.InputSession.isEmpty ? "取消等待" : "停止控制") : "开启键鼠共享") {
-                        store.edgeNotice = ""
-                        if d.InputWanted { store.send("endInput") }
-                        else if fields.inputMode.isEmpty { store.send("enableInput","",p.Id) }
-                        else if let problem = EdgeControl.permissionProblem(prompt:true) { store.edgeNotice = problem }
-                        else { store.send("enableInput",fields.inputMode,p.Id) }
-                    }
-                }
-                if !d.InputWanted {
-                    Picker("控制方式",selection:$fields.inputMode) {
-                        Text("窗口控制区").tag("")
-                        ForEach(ScreenEdge.allCases,id:\.rawValue) { side in
-                            Text("从 Mac " + side.title + "侧跨屏").tag(side.rawValue)
-                        }
-                    }
-                }
-                Text(d.WindowsKey ? "控制 Windows 时，⌘ 对应 Win，Control 对应 Ctrl，Option 对应 Alt。松开按键再跨屏。" :
-                    "接收端需更新才能使用 Win 键。Control 对应 Ctrl，⌘ 组合键暂停转发。")
-                    .foregroundStyle(.secondary)
-                if let side = ScreenEdge(rawValue:d.InputWanted ? d.Edge : fields.inputMode) {
-                    Text("请先退出 Deskflow。移到 Mac 最" + side.title + "侧进入 Windows，沿原路移回。跨屏时键盘也会切换，按 \(d.ExtendedInput ? "Control + Option + Esc" : "Esc") 停止。关闭面板后仍可跨屏。")
-                } else {
-                    Text("先暂停其他键鼠共享工具。请看对方屏幕操作，控制区对应整个 Windows 桌面。").foregroundStyle(.secondary)
-                }
-                if !store.edgeNotice.isEmpty { Text(store.edgeNotice).foregroundStyle(.orange) }
-                if !d.InputSession.isEmpty && d.Edge.isEmpty {
-                    InputPad(store:store,session:d.InputSession,extended:d.ExtendedInput,windowsKey:d.WindowsKey).frame(height:200)
-                }
-            }.padding(16).background(.blue.opacity(0.06),in:RoundedRectangle(cornerRadius:14))
-        }
-        if d.Online == p.Id && d.Clipboard {
+        permissions(p)
+    }
+    @ViewBuilder func legacyClipboard(_ p:Peer) -> some View {
+        if d.Clipboard {
             VStack(alignment:.leading,spacing:10) {
                 HStack {
                     Label("剪贴板",systemImage:"doc.on.clipboard").font(.title3.bold())
@@ -372,10 +535,23 @@ struct Home: View {
                 }
             }.padding(16).background(.blue.opacity(0.08),in:RoundedRectangle(cornerRadius:14))
         }
-        DisclosureGroup("高级 · 单向授权与核对") {
-            Text("发送至 \(p.title) 或接收该设备的数据。勾选后还需开始共享。取消勾选即撤权。其他功能暂时只保存许可。").foregroundStyle(.secondary)
+    }
+    @ViewBuilder func permissions(_ p:Peer) -> some View {
+        DisclosureGroup("共享权限与控制区") {
+            if d.Modern && d.Online==p.Id {
+                if d.PadBlocked==true {
+                    Text("窗口控制区暂不可用，请先在两端关闭键鼠共享。").foregroundStyle(.secondary)
+                } else if !d.InputWanted && d.InputAvailable && d.macRequest.isEmpty {
+                    Button("打开 Windows 控制区") { fields.settingsOpen=false; store.send("enableInput","",p.Id) }
+                }
+                ForEach(p.Grants.filter{ $0.hasSuffix("文本") || $0.hasSuffix("图片") },id:\.self) { grant in
+                    let on=d.Wanted.contains(grant)
+                    Button((on ? "停止":"临时开启")+grant) { store.send(on ? "pause":"share",grant,p.Id) }
+                }
+            }
+            Text("发送至 \(p.title) 或接收该设备的数据。勾选后还需开始共享。打开控制区会同时允许本机发送键鼠输入。取消勾选即撤权。取消接收键鼠也会撤销已记住的控制区权限。").foregroundStyle(.secondary)
             Grid(alignment:.leading,horizontalSpacing:30,verticalSpacing:12) {
-                ForEach(d.Features,id:\.self) { feature in
+                ForEach(d.Features.filter{["文本","图片","键鼠输入"].contains($0)},id:\.self) { feature in
                     GridRow {
                         Text(feature).frame(minWidth:120,alignment:.leading)
                         ForEach(["发送","接收"],id:\.self) { direction in

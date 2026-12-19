@@ -33,7 +33,7 @@ sealed class CursorParking : Forms.NativeWindow, IDisposable
         previous = state.Across ? state.InputSession : "";
     }
 
-    private void Park()
+    internal void Park()
     {
         if (watch.Enabled || Forms.Control.MouseButtons != Forms.MouseButtons.None) return;
         parked = Forms.Cursor.Position;
@@ -50,7 +50,7 @@ sealed class CursorParking : Forms.NativeWindow, IDisposable
         if (SetWindowPos(Handle,new IntPtr(-1),parked.X,parked.Y,1,1,0x50)) watch.Start();
     }
 
-    private void Restore()
+    internal void Restore()
     {
         if (!watch.Enabled) return;
         watch.Stop();

@@ -5,44 +5,12 @@ using System.Net.Sockets;
 using System.Security.Authentication;
 using System.Security.Cryptography;
 using System.Text;
+using System.Text.Json;
 
 namespace Devices;
 
 public sealed partial class Link
 {
-    async Task Discover(CancellationToken token)
-    {
-        if (bind != IPAddress.Any) return;
-        try
-        {
-            using var udp = new UdpClient(Port) { EnableBroadcast = true };
-            var beacon = Encoding.UTF8.GetBytes("DD2 " + name);
-            var receive = udp.ReceiveAsync(token).AsTask();
-            while (!token.IsCancellationRequested)
-            {
-                await udp.SendAsync(beacon, new IPEndPoint(IPAddress.Broadcast, Port), token);
-                var delay = Task.Delay(2000, token);
-                while (await Task.WhenAny(delay, receive) == receive)
-                {
-                    var packet = await receive;
-                    receive = udp.ReceiveAsync(token).AsTask();
-                    var address = packet.RemoteEndPoint.Address.ToString();
-                    if (packet.Buffer.Length > 180 || addresses.Contains(address)) continue;
-                    var text = Encoding.UTF8.GetString(packet.Buffer);
-                    if (!text.StartsWith("DD2 ", StringComparison.Ordinal)) continue;
-                    lock (gate)
-                        if (!token.IsCancellationRequested && found.Count < 32)
-                            found[address] = new(Clean(text[4..]), address);
-                }
-            }
-        }
-        catch (OperationCanceledException) { }
-        catch (SocketException)
-        {
-            lock (gate) if (!token.IsCancellationRequested) status = "发现不可用，请手动输入地址";
-        }
-    }
-
     async Task Accept()
     {
         while (!lifetime.IsCancellationRequested)
@@ -76,15 +44,15 @@ public sealed partial class Link
 #endif
     }
 
-    void Connect(string address, Peer? expected)
+    void Connect(string address, Peer? expected, string placement = "")
     {
         if (dial != null) return;
         status = "正在连接…";
         dial = CancellationTokenSource.CreateLinkedTokenSource(expected == null ? adding!.Token : lifetime.Token);
-        _ = Dial(address, expected, dial);
+        _ = Dial(address, expected, dial, placement);
     }
 
-    async Task Dial(string address, Peer? expected, CancellationTokenSource attempt)
+    async Task Dial(string address, Peer? expected, CancellationTokenSource attempt, string placement)
     {
         using var client = new TcpClient(AddressFamily.InterNetwork);
         try
@@ -92,7 +60,7 @@ public sealed partial class Link
             using var timeout = CancellationTokenSource.CreateLinkedTokenSource(attempt.Token);
             timeout.CancelAfter(5000);
             await client.ConnectAsync(IPAddress.Parse(address), targetPort, timeout.Token);
-            await Session(client, expected, attempt);
+            await Session(client, expected, attempt, placement);
         }
         catch (Exception e)
         {
@@ -102,7 +70,8 @@ public sealed partial class Link
                 status = e is AuthenticationException ? "身份验证失败，请核对地址和设备" :
                     e is InvalidDataException ? "协议不兼容，请升级双方应用" :
                     "无法直连，请检查对端是否开启、网络隔离和防火墙";
-                if (e is AuthenticationException or InvalidDataException) paused = true;
+                if (e is AuthenticationException) waitForHint=true;
+                if (e is InvalidDataException) paused=true;
             }
         }
         finally
@@ -140,7 +109,7 @@ public sealed partial class Link
         }
     }
 
-    async Task Session(TcpClient client, Peer? expected, CancellationTokenSource? attempt)
+    async Task Session(TcpClient client, Peer? expected, CancellationTokenSource? attempt, string placement = "")
     {
         bool outgoing = attempt != null;
         string address = ((IPEndPoint)client.Client.RemoteEndPoint!).Address.ToString();
@@ -186,7 +155,7 @@ public sealed partial class Link
         if (saved == null)
         {
             await wire.Match("pair", ct);
-            await Pair(client, wire, window!, remote, address, outgoing, ct);
+            await Pair(client, wire, window!, remote, address, outgoing, placement, ct);
         }
         else
         {
@@ -222,14 +191,26 @@ public sealed partial class Link
             }
             while (true)
             {
-                int delay;
-                lock (gate) delay = session != "" ? 8 : supported ? 250 : 1800;
-                await Task.Delay(delay, lifetime.Token);
+                bool sharingInput,pace;
+                lock (gate) { sharingInput=sharedToken!="" || session!="" || reverseToken!=""; pace=sharedToken!="" ? owner=="" || owner==role : reverseToken!="" ? role=="R1" : role=="S1"; }
+                if (!sharingInput) await Task.Delay(supported ? 250 : 1800, lifetime.Token);
+                else if (pace) await inputReady.WaitAsync(32, lifetime.Token);
+                // Only the current input source paces an active session.
                 using var heartbeat = CancellationTokenSource.CreateLinkedTokenSource(lifetime.Token);
                 heartbeat.CancelAfter(5000);
                 await CheckPermissions(client, wire, heartbeat.Token);
                 if (supported) await ShareRound(client,wire,heartbeat.Token);
             }
+        }
+        catch(Exception error)
+        {
+            lock(gate) if(active==client) NoteStop(error switch {
+                OperationCanceledException=>"连接响应超时",
+                EndOfStreamException=>"对端关闭了连接",
+                InvalidDataException=>"收到不兼容的通信数据",
+                _=>"连接中断，正在重连"
+            });
+            throw;
         }
         finally
         {
@@ -253,13 +234,31 @@ public sealed partial class Link
     {
         string request;
         long version;
+        bool updated;
+        string packet="";
         lock (gate)
         {
             if (active != client) return;
             request = probe;
             version = revision;
+            updated=modern;
+            if (updated && dirty)
+            {
+                packet=JsonSerializer.Serialize(new DeskUpdate(monitors,desk?.Key ?? "",desk?.Shift,identify,edit,!Mutual && Current.AutoInput && Current.Grants?.Contains(InputGrant)==true,desk?.FitSide ?? ""))+"\n";
+                dirty=false;
+            }
         }
-        string remote = await wire.Exchange(request == "" ? "ping" : "check/" + request, ct);
+        string remote = await wire.Exchange(packet+(request == "" ? "ping" : "check/" + request),ct,updated ? 8192 : 512);
+        int split=remote.IndexOf('\n');
+        if (updated && split>0)
+        {
+            lock(gate)
+            {
+                if (active!=client) return;
+                ReadDesk(remote[..split]);
+            }
+            remote=remote[(split+1)..];
+        }
         string reply = "pong";
         if (remote != "ping")
         {
@@ -300,6 +299,8 @@ public sealed partial class Link
 
     void Activate(TcpClient client, string remote)
     {
+        foundAddress=null;
+        waitForHint=false;
         active = client;
         online = remote;
         paused = false;
@@ -310,7 +311,7 @@ public sealed partial class Link
     static string Hash(string text) => Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(text)));
 
     async Task Pair(TcpClient client, Wire wire, CancellationTokenSource window, string remote,
-                    string address, bool outgoing, CancellationToken handshake)
+                    string address, bool outgoing, string placement, CancellationToken handshake)
     {
         var key = Guid.NewGuid().ToString("N");
         var approval = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -336,6 +337,7 @@ public sealed partial class Link
                 pending = label + " · " + remote[..10];
                 code = Hash("compare/" + transcript)[..10];
                 confirmation = approval;
+                pairPlacement = placement;
                 status = "请在两端核对全部字符，一致后分别确认";
                 Publish();
             }
@@ -357,7 +359,10 @@ public sealed partial class Link
             {
                 ct.ThrowIfCancellationRequested();
                 if (window != adding || key != ticket || Now >= expires) throw new OperationCanceledException();
-                Save(new(remote, [.. registry.Peers, new(remote, label, address, epoch)]));
+                string[] sync=pairText ? ["发送文本","接收文本"] : [];
+                string[] grants=pairInput && pairReverse ? [..sync,SendInput,ReceiveInput] : pairInput ? [..sync,InputGrant] : pairReverse ? [..sync,ReverseGrant] : sync;
+                Save(new(remote, [.. registry.Peers, new(remote, label, address, epoch,
+                    Grants:grants, Placement:pairPlacement, AutoInput:pairInput, Sync:sync, AutoReverse:pairReverse)]));
                 EndAdd();
                 Activate(client, remote);
             }
