@@ -37,6 +37,29 @@ final class SyntheticWindow: NSWindow {
             pad.keyDown(with:key(0))
             precondition(commands.last == "endInput" && commands.count == 5)
         }
+        func commandEvent(_ type:NSEvent.EventType, _ code:UInt16) -> NSEvent {
+            NSEvent.keyEvent(with:type,location:.zero,modifierFlags:.command,timestamp:0,windowNumber:w.windowNumber,
+                             context:nil,characters:"",charactersIgnoringModifiers:"",isARepeat:false,keyCode:code)!
+        }
+        pad.bind("legacy") { commands.append($0 + $1) }
+        pad.mouseDown(with:click(200))
+        commands = []
+        pad.keyDown(with:key(0))
+        pad.keyUp(with:commandEvent(.keyUp,0))
+        pad.keyDown(with:commandEvent(.keyDown,9))
+        pad.keyUp(with:key(9))
+        precondition(commands == ["inputkey,65,1","inputkey,65,0"], "legacy key release mismatch")
+        pad.stop()
+        pad.bind("modern") { commands.append($0 + $1) }
+        pad.mapping = ShortcutMapping(windowsKey:true)
+        pad.mouseDown(with:click(200))
+        commands = []
+        precondition(pad.performKeyEquivalent(with:commandEvent(.keyDown,9)))
+        pad.keyUp(with:commandEvent(.keyUp,9))
+        pad.flagsChanged(with:key(55))
+        precondition(commands == ["inputkey,91,1","inputkey,86,1","inputkey,86,0","inputkey,91,0"])
+        pad.stop()
+        print("PASS legacy release across Command changes and exactly one control-pad Win+V")
         w.close()
         print("PASS AppKit control pad gating, coordinates, Esc, drag outside and focus loss")
     }
@@ -212,6 +235,33 @@ final class SyntheticWindow: NSWindow {
             let vk = flag == .maskCommand ? 91 : 17
             precondition(transcript.suffix(4) == ["key,\(vk),1","key,67,1","key,67,0","key,\(vk),0"])
         }
+        // Original 32 presses from the Windows window trial plus Win+V.
+        let start = transcript.count
+        func tapKey(_ code:Int64) {
+            event.setIntegerValueField(.keyboardEventKeycode,value:code)
+            precondition(replay(.keyDown) && replay(.keyUp))
+        }
+        for code:Int64 in [0,49,24,27,33,30,42,41,39,43,47,44,50,123,124,126,125,115,119,116,121,117,120,53] {
+            tapKey(code)
+        }
+        let shortcuts:[(CGEventFlags,Int64)] = [(.maskShift,18),(.maskAlternate,0),(.maskControl,9),
+                                                (.maskControl,8),(.maskCommand,9)]
+        for (flag,code) in shortcuts {
+            event.flags = flag
+            precondition(replay(.flagsChanged))
+            tapKey(code)
+            event.flags = []
+            precondition(replay(.flagsChanged))
+        }
+        var expected = [String]()
+        for key in [65,32,187,189,219,221,220,186,222,188,190,191,192,37,39,38,40,36,35,33,34,46,113,27] {
+            expected += ["key,\(key),1","key,\(key),0"]
+        }
+        for (modifier,key) in [(16,49),(18,65),(17,86),(17,67),(91,86)] {
+            expected += ["key,\(modifier),1","key,\(key),1","key,\(key),0","key,\(modifier),0"]
+        }
+        precondition(transcript.dropFirst(start).elementsEqual(expected))
+        print("PASS edge replay including Win+V, 34 downs and 34 ups in exact order")
         func pressed(_ mode:ShortcutMapping,_ flags:CGEventFlags) -> [Int] {
             mode.states(flags).filter { $0.1 }.map { $0.0 }
         }
