@@ -1,0 +1,68 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="960" height="306" viewBox="0 0 960 306" role="img" aria-labelledby="title">
+  <title id="title">Copy on macOS, move the pointer across the shared edge, and paste on Windows</title>
+  <defs>
+    <linearGradient id="back" x2="1" y2="1">
+      <stop stop-color="#f4f8ff"/><stop offset="1" stop-color="#e2edff"/>
+    </linearGradient>
+    <linearGradient id="blue" x2="1" y2=".6">
+      <stop stop-color="#70b9ff"/><stop offset="1" stop-color="#1d4ed8"/>
+    </linearGradient>
+    <linearGradient id="ice" x2="1" y2="1">
+      <stop stop-color="#bcefff"/><stop offset="1" stop-color="#5594ff"/>
+    </linearGradient>
+    <linearGradient id="metal" x2="0" y2="1">
+      <stop stop-color="#94a9c8"/><stop offset="1" stop-color="#c9d7ee"/>
+    </linearGradient>
+    <pattern id="grid" width="16" height="16" patternUnits="userSpaceOnUse">
+      <circle cx="8" cy="8" r=".95" fill="#779ac9" opacity=".26"/>
+    </pattern>
+    <g id="note">
+      <rect width="236" height="92" x="0" y="5" rx="10" fill="#122456" opacity=".12"/>
+      <rect width="236" height="92" rx="10" fill="white"/>
+      <path d="M0 25h236" stroke="#e2e8f0"/>
+    </g>
+  </defs>
+  <rect width="960" height="306" rx="22" fill="url(#back)"/>
+  <rect width="960" height="306" rx="22" fill="url(#grid)"/>
+  <g fill="#698bb9" opacity=".17">
+    <ellipse cx="249" cy="262" rx="199" ry="6"/>
+    <ellipse cx="712" cy="262" rx="135" ry="6"/>
+  </g>
+  <!-- Laptop -->
+  <rect x="75" y="44" width="348" height="206" rx="16" fill="#192a45"/>
+  <rect x="82" y="51" width="334" height="192" rx="10" fill="url(#blue)"/>
+  <path d="M82 204Q200 62 416 86v147q0 10-10 10H92q-10 0-10-10Z" fill="#224fe4" opacity=".42"/>
+  <path d="M40 248h418q-2 14-22 14H62q-20 0-22-14" fill="url(#metal)"/>
+  <path d="M213 248h72q0 6-8 6h-56q-8 0-8-6" fill="#6982a8"/>
+  <!-- Desktop display -->
+  <path d="M687 218h50l6 38h-62Z" fill="url(#metal)"/>
+  <rect x="647" y="255" width="130" height="7" rx="3.5" fill="#93a9cb"/>
+  <rect x="514" y="23" width="396" height="210" rx="13" fill="#192a45"/>
+  <rect x="521" y="30" width="382" height="196" rx="7" fill="url(#ice)"/>
+  <path d="M521 187Q694 226 802 30h94q7 0 7 7v182q0 7-7 7H528q-7 0-7-7Z" fill="#286fea" opacity=".25"/>
+  <g font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" text-anchor="middle" font-size="18" font-weight="600">
+    <text x="249" y="80" fill="white">macOS</text>
+    <text x="712" y="64" fill="#102c57">Windows</text>
+    <use href="#note" x="131" y="96"/>
+    <use href="#note" x="594" y="80"/>
+    <circle cx="145" cy="109" r="4" fill="#ff786f"/>
+    <circle cx="158" cy="109" r="4" fill="#ffca51"/>
+    <circle cx="171" cy="109" r="4" fill="#4ccd83"/>
+    <path d="M751 93h10m13-4h8v8h-8zm22 0 8 8m0-8-8 8" fill="none" stroke="#60718d" stroke-width="1.3"/>
+    <rect x="155" y="137" width="188" height="31" rx="4" fill="#cee3ff"/>
+    <g fill="#172e54" font-size="22" font-weight="500">
+      <text x="249" y="160">Hello, DualDesk!</text>
+      <text x="712" y="144">Hello, DualDesk!</text>
+    </g>
+    <path d="M804 123v27" stroke="#2563eb" stroke-width="2.5"/>
+    <rect x="206" y="198" width="86" height="32" rx="8" fill="#163998"/>
+    <rect x="661" y="183" width="102" height="32" rx="8" fill="#194caa"/>
+    <text x="249" y="220" fill="white">⌘ + C</text>
+    <text x="712" y="205" fill="white">Ctrl + V</text>
+  </g>
+  <!-- Shared edge -->
+  <path d="M469 61v157" stroke="#39a1ee" stroke-width="3.5" stroke-dasharray="9 10" stroke-linecap="round"/>
+  <path d="M384 148C450 148 486 132 575 132" stroke="white" stroke-width="6" fill="none"/>
+  <path d="M384 148C450 148 486 132 575 132m-10-9 11 9-11 9" stroke="#0ea5e9" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" fill="none"/>
+  <path d="M451 110l55 24-27 10-9 27Z" fill="#0f172a" stroke="white" stroke-width="4" stroke-linejoin="round"/>
+</svg>

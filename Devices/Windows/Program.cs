@@ -1,6 +1,7 @@
 using System;
 using System.IO;
 using System.Linq;
+using System.Reflection;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Controls.Primitives;
@@ -11,6 +12,22 @@ namespace Devices;
 
 static class Program
 {
+    static System.Drawing.Icon? LoadTrayIcon()
+    {
+        using var stream = typeof(Program).Assembly.GetManifestResourceStream("DualDesk.AppIcon.ico");
+        return stream == null ? null : new System.Drawing.Icon(stream, Forms.SystemInformation.SmallIconSize);
+    }
+
+    internal static ImageSource? LoadBrandImage()
+    {
+        using var stream = typeof(Program).Assembly.GetManifestResourceStream("DualDesk.AppIcon.ico");
+        if (stream == null) return null;
+        var decoder = System.Windows.Media.Imaging.BitmapDecoder.Create(
+            stream,
+            System.Windows.Media.Imaging.BitmapCreateOptions.PreservePixelFormat,
+            System.Windows.Media.Imaging.BitmapCacheOption.OnLoad);
+        return decoder.Frames.OrderByDescending(f => f.PixelWidth).FirstOrDefault();
+    }
     [STAThread]
     static void Main()
     {
@@ -32,8 +49,9 @@ static class Program
                 if (Environment.TickCount64 - escapeStart >= 650) link.Run(new("endInput","",current.InputSession));
             });
             link.Changed += state => escape.Change(state.InputWanted && (!state.Shared || state.Across) ? 0 : -1,30);
+            using var customIcon = LoadTrayIcon();
             using var tray = new Forms.NotifyIcon {
-                Icon = System.Drawing.SystemIcons.Application, Visible = true,
+                Icon = customIcon ?? System.Drawing.SystemIcons.Application, Visible = true,
                 Text = "DualDesk · 暂无共享", ContextMenuStrip = new Forms.ContextMenuStrip()
             };
             using var bridge = new ClipboardBridge(link,app.Dispatcher);
@@ -46,6 +64,9 @@ static class Program
             tray.ContextMenuStrip.Items.Add("停止键鼠", null, (_,_) => link.Run(new("endInput")));
             tray.ContextMenuStrip.Items.Add("停止剪贴板", null, (_,_) => link.Run(new("pauseClipboard")));
             tray.ContextMenuStrip.Items.Add("停止并断开", null, (_,_) => link.Run(new("stop")));
+            tray.ContextMenuStrip.Items.Add(new Forms.ToolStripSeparator());
+            var version = typeof(Program).Assembly.GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion;
+            if (version != null) tray.ContextMenuStrip.Items.Add("DualDesk " + version.Split('+')[0]).Enabled = false;
             tray.ContextMenuStrip.Items.Add("退出 DualDesk", null, (_,_) => app.Shutdown());
             string pendingRequest = "";
             tray.BalloonTipClicked += (_,_) => Restore();
@@ -88,6 +109,7 @@ sealed partial class Dashboard : Window
         link = service;
         board=new(service);
         Title = "DualDesk";
+        if (Program.LoadBrandImage() is { } brand) Icon = brand;
         Width = 1060; Height = 790; MinWidth = 810; MinHeight = 550;
         WindowStartupLocation = WindowStartupLocation.CenterScreen;
         var root = new DockPanel();
@@ -226,7 +248,16 @@ sealed partial class Dashboard : Window
             button.Content = new TextBlock { Text = title, TextWrapping = TextWrapping.Wrap };
             sidebar.Children.Add(button);
         }
-        sidebar.Children.Add(Label("DualDesk",22));
+        if (Icon != null)
+        {
+            var badge = new Image {
+                Source = Icon, Width = 24, Height = 24,
+                Margin = new Thickness(0,0,8,4), VerticalAlignment = VerticalAlignment.Center
+            };
+            RenderOptions.SetBitmapScalingMode(badge, BitmapScalingMode.HighQuality);
+            sidebar.Children.Add(Row(badge, Label("DualDesk",22)));
+        }
+        else sidebar.Children.Add(Label("DualDesk",22));
         Nav("我的桌面", () => Select(""));
 
         sidebar.Children.Add(Label("我的设备"));

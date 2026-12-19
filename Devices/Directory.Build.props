@@ -1,0 +1,9 @@
+<Project>
+  <!-- Product version for DualDesk Devices only. Keep the build number increasing across releases. -->
+  <PropertyGroup>
+    <VersionPrefix>2.0.0</VersionPrefix>
+    <VersionSuffix>preview.1</VersionSuffix>
+    <DualDeskBuild>1</DualDeskBuild>
+    <FileVersion>$(VersionPrefix).$(DualDeskBuild)</FileVersion>
+  </PropertyGroup>
+</Project>

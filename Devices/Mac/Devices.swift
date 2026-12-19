@@ -211,14 +211,19 @@ final class Store: ObservableObject {
                 } else { ProgressView("正在启动设备服务") }
             }.frame(minWidth: 850, minHeight: 610)
         }.defaultSize(width: 1030, height: 740).windowToolbarStyle(.unified)
-        MenuBarExtra("DualDesk", systemImage: "rectangle.connected.to.line.below") {
+        MenuBarExtra {
             Text(store.data?.summary ?? "设备服务未就绪")
             Button("打开设备中心") { openWindow(id:"home"); NSApp.activate(ignoringOtherApps:true) }
             Button("停止键鼠") { store.send("endInput") }
             Button("停止剪贴板") { store.send("pauseClipboard") }
             Button("停止并断开") { store.send("stop") }
             Divider()
+            if let version = Bundle.main.object(forInfoDictionaryKey: "DualDeskVersion") as? String {
+                Text("DualDesk \(version)")
+            }
             Button("退出 DualDesk") { NSApp.terminate(nil) }.keyboardShortcut("q")
+        } label: {
+            Image(nsImage: BrandIcon.menuBar).accessibilityLabel("DualDesk")
         }
     }
 }
@@ -245,8 +250,10 @@ struct Home: View {
     var body: some View {
         NavigationSplitView {
             VStack(alignment:.leading,spacing:14) {
-                Label("DualDesk", systemImage:"rectangle.on.rectangle.angled")
-                    .font(.system(size:19,weight:.bold,design:.rounded)).padding(.bottom,6)
+                HStack(spacing:8) {
+                    BrandBadge()
+                    Text("DualDesk")
+                }.font(.system(size:19,weight:.bold,design:.rounded)).padding(.bottom,6)
                 navItem("", "我的桌面", "square.grid.2x2", d.Name)
                 Text("我的设备").font(.caption.bold()).foregroundStyle(.secondary)
                 ScrollView {

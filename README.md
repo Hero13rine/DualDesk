@@ -1,115 +1,63 @@
-# DualDesk
+<p align="center">
+  <img src="Assets/AppIcon.svg" width="104" height="104" alt="">
+</p>
 
-## 我的桌面 · 3.3.1–3.3.6 开发预览
+<h1 align="center">DualDesk</h1>
 
-两台电脑各自的键鼠都能跨屏。每个平台只需一个 DualDesk 客户端，两端都能编辑画板、查看和停止共享。任意一端均可发起连接。先越过接缝的一方获得控制，回到原屏幕后双方都能再次发起。Windows 也可以在专用窗口里控制 Mac 主屏。一次连接一台可信设备。
+<p align="center">
+  <strong>One workspace. Multiple computers.</strong><br>
+  Share your keyboard, mouse and clipboard between a Mac and a Windows PC on your local network.
+</p>
 
-### 第一次使用
+<p align="center">
+  <a href="README.zh-CN.md">简体中文</a> ·
+  <a href="#download">Download</a> ·
+  <a href="#quick-start">Quick start</a> ·
+  <a href="https://github.com/Hero13rine/DualDesk/issues">Issues</a>
+</p>
 
-1. 在两端打开 DualDesk，选择「添加设备」。Mac 可按 ⌘N，Windows 可按 Ctrl+N。发现窗口为 90 秒。选择附近的电脑，也可在「手动连接」中输入对方当前的 IPv4 地址。
-2. 核对两端全部 10 位码。需要常驻跨屏时两端勾选「键鼠共享」，需要双向文本时都勾选文本，然后各确认一次。可只配对。Windows 可用 Tab 移动焦点，空格切换勾选和确认。首次安装、登录和系统授权仍需本机操作途径。
-3. 在任一端拖动蓝色 Mac 屏幕组或青色 Windows 屏幕组，松开后自动贴边并保存。绿色线段代表相邻边。点击「识别屏幕」在两端短暂显示编号。拖空白处平移，按加减号缩放，点击百分比或「适应」复位。
-4. 两端按需在「设置」中开启「登录时启动」。程序在用户登录后运行。保持应用路径稳定，移动后请检查登录项。关闭主窗口仍可共享。
+![Illustration of copying text on a Mac, moving across the screen edge and pasting on Windows](Assets/workspace.svg)
 
-**已配对设备**　无需重配。画板下是「键鼠共享」「文本剪贴板」「图片剪贴板」。两端各打开一次需要的开关即可。只开一端时显示等待，无需申请临时访问。两端都开启后，重启和断线重连自动恢复就绪。旧的单向许可不会自动扩展为双向。双向跨屏需要两端更新。
+Move the pointer across the edge of one screen and keep typing on the other computer. You can start from either side. If you just want to paste a link or an image, turn on clipboard sharing alone.
 
-### 设置与跨屏方式
+## Download
 
-从侧栏选择设备，打开「设置」。登录启动、设备地址与备注、单向权限、控制区和解除配对都在这里。最近一次中断只保留在本机进程内，重启后清空。
+**[2.0.0-preview.1](https://github.com/Hero13rine/DualDesk/releases/tag/v2.0.0-preview.1)** · Download both apps from the same preview. The interface is in Simplified Chinese.
 
-连接两端新版后可在任一端的「设置 → 跨屏方式」切换，选择按设备和屏幕组合保存。切换会释放当前输入，重新越过接缝即可接管。
+| Computer | Download |
+| --- | --- |
+| Apple Silicon Mac · macOS 14+ | [macOS arm64 ZIP](https://github.com/Hero13rine/DualDesk/releases/download/v2.0.0-preview.1/DualDesk-2.0.0-preview.1-macOS-arm64.zip) |
+| Windows · x64 | [Windows x64 ZIP](https://github.com/Hero13rine/DualDesk/releases/download/v2.0.0-preview.1/DualDesk-2.0.0-preview.1-Windows-x64.zip) |
 
-- **两端对齐**　左右摆放时按高度比例映射，上下摆放时按宽度比例映射。例如在左屏距顶部 80% 处跨屏，会从右屏约 80% 的位置进入。拖动可换边。多屏仍避开空洞和角落。
-- **自定义**　默认保留原来的分辨率比例和错位摆放，仅实际相接的绿色线段允许通过。切换回此模式可恢复原先的自定义位置。
+The Mac app is ad hoc signed and unnotarized. The Windows app is unsigned. Check the [SHA-256 hashes](https://github.com/Hero13rine/DualDesk/releases/download/v2.0.0-preview.1/SHA256SUMS.txt) before testing on a trusted LAN. Keep a way to control each computer locally.
 
-两种模式都不会修改系统分辨率和显示器位置。旧端混连沿用自定义排列。
+Looking for monitor switching or picture-in-picture? [Stable 1.0.0](https://github.com/Hero13rine/DualDesk/releases/tag/v1.0.0) is a separate utility for a [specific display setup](docs/guides/1.0.md#适用范围). It uses its own pairing and settings.
 
-### 双向键鼠共享
+## Quick start
 
-1. 两端连接后，按实际摆放调整屏幕组。在两台电脑上打开「键鼠共享」，看到「已就绪」后即可使用任一边的键鼠。如提示权限不足，在系统设置的「隐私与安全性 → 辅助功能」中启用正在使用的 DualDesk Devices，临时签名更新后可能需要重新添加。
-2. 松开按键和鼠标按钮，从任一边越过绿色接缝。以 Windows 为例，沿接缝移出 Windows。进入 Mac 后键盘跟随，Ctrl 对应 ⌘，Alt 对应 Option。从相接的边移回 Windows 后，Mac 隐藏停留的指针。移动 Mac 本机鼠标、使用触控板或再次跨入 Mac 时恢复显示。回穿后仍可继续本次共享，不必重新确认。不要在角落、无相邻屏幕的位置或拖动中尝试穿越。
-3. 正在控制 Mac 时，按 Windows 的 **Esc** 立即返回并关闭 Windows 端的跨屏开关。Mac 仍允许时，在 Windows 重新打开即可。任一端关闭共享都会停止两个方向。锁屏、断线、布局改变会释放输入，恢复就绪后要重新越过接缝。
+Extract both archives. Open `DualDeskDevices.app` on the Mac and run `DualDeskDevices.exe` on Windows.
 
-Mac 控制 Windows 时，按 **Control+Option+Esc** 可紧急停止。Mac 本机进入安全输入状态（例如输入密码）时不能发起跨屏。正在跨屏时若安全输入接管、系统暂停监听或接收超时，程序会释放键鼠并保留双向共享开关。恢复后需重新越过接缝。
+1. **Pair once.** Open **添加设备** (Add device) on both computers. Select the other computer on one side. Compare all 10 characters of the code, then confirm on both sides if they match.
+2. **Choose what to share.** Enable the same controls on both computers. Try **文本剪贴板** (text) with a new copy, then paste on the other computer. Images (**图片剪贴板**) and input (**键鼠共享**) have separate switches.
+3. **Arrange your screens** if sharing input. Quit other keyboard sharing tools and grant Accessibility access on macOS when prompted. Drag the two screen groups into place. With all keys and buttons released, cross the green edge to take control and cross back to return.
 
-旧端不支持双向共享时，已保存的双向选择只尝试恢复 Mac 到 Windows 的单向跨屏，仍需双方许可。更早的 V3、V4 设备沿用手动开启或请求流程。
+**To stop**, choose **停止并断开** (Stop and disconnect) from the Mac menu bar or Windows tray. Closing the window leaves sharing active. Incoming items replace your clipboard, so pause sharing before copying secrets.
 
-检测到前台全屏窗口或指针被限制时会尝试阻止进入。游戏和系统保留快捷键未全面验证，游戏前建议停止跨屏。此模式不传输画面，不支持拖文件或应用窗口。
+## How it works
 
-### 从 Windows 控制 Mac 主屏（3.3.4a 窗口控制区）
+- **One active pair.** Either computer can connect. Both sides must agree to each feature. After a reconnect, cross the edge again to resume control.
+- **Two ways to align screens.** Match the full edges of different-sized screens, or choose a custom offset. DualDesk remembers each layout without changing your system display settings.
+- **Local transfer.** Share newly copied text up to 256 KiB or PNG images up to 4 MiB. This preview does not stream video or move files or windows between computers.
 
-1. 两端运行新版并连接。若已开启键鼠共享，先在两端关闭。Windows 在「设置 → 共享权限与控制区」点击「打开 Mac 主屏控制区」，保持控制区在前台。打开控制区会同时勾选本机「键鼠输入 → 发送」。取消勾选会立即停止发送，主动重新打开时会再次授予发送权限。
-2. 首次在 Mac「我的桌面」核对当前设备，点击「允许并记住」。控制区与边缘跨屏分别授权。如提示缺少辅助功能权限，按提示授权后重试。请求 30 秒未确认会失效。
-3. 看着 Mac 主屏，在 Windows 控制区内单击左键定位，下一次点击才操作 Mac。可移动、拖动、点击和滚动。Ctrl 对应 ⌘，Alt 对应 Option。键盘输入交给 Mac 当前焦点，可能作用于其他显示器上的窗口。
-4. 按 Esc、移出已接管的控制区、切到其他窗口或在 Mac 点击「停止 Windows 窗口控制」结束。再次打开控制区需重新点击接管，已记住的许可无需重复确认。
+## Build and test
 
-控制区没有视频预览，无全局键盘钩子，不自动穿越屏幕边缘。建议先用空白文本编辑器测试。Windows 保留的系统组合键可能在本机生效。真实键鼠、游戏切换和多屏交互仍待双机实测。
+On an Apple Silicon Mac with the Swift command line tools and .NET 10 SDK, run from the repository root. The first command builds both clients locally. The second exercises the packaged helper using loopback connections and synthetic input.
 
-### 日常使用
+```sh
+DUALDESK_LOCAL_ONLY=1 ./build-devices.sh
+./test-devices.sh "$PWD/build/DualDeskDevices.app/Contents/Helpers/DeskLink"
+```
 
-- **Mac 跨屏到 Windows**　首次使用请按 macOS 提示授权辅助功能。临时签名换版后可能需要重新授权。请先暂停其他跨屏工具，Mac 检测到 Deskflow 时会停止跨屏。两端就绪后从绿色接缝移出，在另一块屏的对应位置进入。键盘跟随指针，Control、Command、Option 对应 Ctrl、Win、Alt。角落、未相邻的边缘和按住按键或按钮时不交接。没接上另一块屏时不会跳过空白区。
-- **停止 Mac 发起的跨屏**　Mac 按 Control + Option + Esc，Windows 按住 Esc 约一秒，或使用菜单栏、托盘的停止入口。主动关闭取消本端相应的常驻设置。断线和锁屏释放输入，重连并解锁后恢复双方仍同意的功能。鼠标留在本机，需再次越过接缝。「停止并断开」暂停本端自动连接，点「连接」恢复。解除配对会清除该电脑的许可和布局。
-- **剪贴板**　只同步开启后新复制且两端均允许的内容，接收会替换系统剪贴板。UTF-8 文本限 256 KiB，PNG 限 4 MiB。不补发离线期间复制的内容，敏感标记无法识别所有密码。单向操作和窗口控制区在「设置 → 共享权限与控制区」中，控制区可操作整个 Windows 桌面。
-- **地址变化**　自动重试上次选择的电脑。离线时通过局域网 UDP 找回变化的地址，验证原配对身份后才更新地址。若广播受限，在「设置 → 设备详情与地址」填新地址并重新验证，无需解除配对。需要 TCP 49632 可直连，发现使用 UDP 49632。网络隔离无法靠手填地址解决。
-- **范围**　画板保留同机各屏的系统排列，仅移动不同电脑之间的相对位置。要单独移动同机的一块屏，请在该系统显示器设置中调整。不会改动系统输出、显示器输入源或 1.0 配置。未支持跨机拖文件或窗口、登录前控制、游戏相对鼠标。混合缩放、真实热插拔、登录启动及实体鼠标手感待双机验证。
+[Setup and stop controls](docs/guides/preview.txt) · [Release history](CHANGELOG.md) · [Versioning](docs/releases.md)
 
-### 构建和验证
-
-Apple Silicon Mac 需要 Swift 命令行工具和 .NET 10 SDK（PATH 或 build/sdk）。运行 `DUALDESK_LOCAL_ONLY=1 ./build-devices.sh` 仅本地打包，忽略已设的共享盘部署选项。产物为 `build/DualDeskDevices.app` 和 `build/devices-win/DualDeskDevices.exe`。Mac 为本地临时签名，Windows 为未签名 x64 自包含程序，仅供开发验证。
-
-运行 `./test-devices.sh` 验证临时身份的本机 TLS 回环、合成多屏、独立剪贴板和窗口。脚本使用本机回环端口 49701–49703，不切换真实显示输出。详见[设备中心开发说明](Devices/README.md)。
-
-## DualDesk 1.0.0
-
-Mac 菜单栏和 Windows 控制面板协同切换同一台 HKC 显示器。Dell 竖屏留给 Windows。横屏画中画使用 Windows 的扩展桌面，不需要远程登录。
-
-## 适用范围
-
-此版本针对 Apple Silicon Mac、Windows x64、Dell P2317H（DEL40F4）和 HKC T2752Q（HKC2773）。Mac 走 HDMI，Windows 走 DP，设备实测输入源值分别为 1 和 3。Windows 直接调用系统显示配置 API，无需 PowerShell 或 BetterDisplay。请在可信局域网中使用。Mac 为本地临时签名，未公证，Windows EXE 未签名。
-
-## 安装和升级
-
-首次使用时，先在 Windows 设置中选择扩展桌面，将 Dell 设为主屏，竖向 1080×1920。将 HKC 横向 2560×1440 放在 Dell 左侧，顶部对齐。第一次点「Mac 主工作」会保存可恢复的双屏布局。旧版用户已处于仅 Dell 时，首次恢复会读取旧配置目录下的 dual.paths 和 dual.modes，校验后保存到 %LOCALAPPDATA%\DualDesk\dual.bin。不会修改原件。换显卡或更新驱动后若恢复失败，可在 Windows 设置中重新排好双屏再点「Mac 主工作」。
-
-1. 解压 Mac 包，将 DualDesk.app 放进用户的 Applications 目录。首次启动填写 Mac 和 Windows 的局域网 IPv4 地址。退出后可在 `~/Library/Application Support/DualDesk/network.json` 调整，改完重新启动。原有签名密钥与 Windows 设备绑定继续使用。
-2. 在 Mac 菜单右上角点「…」，导出 DualDesk.pair。它只包含 Mac 地址和公钥。放在 Windows EXE 旁边，或启动时手动选择。不要传输 controller.key。
-3. 关闭画中画，退出旧版 Windows 托盘程序。运行 DualDesk-1.0.0.exe，确认指纹和 Mac「…」里一致后再配对。看到「Mac 已认证」即可从两边切换。关闭控制面板会留在托盘，单击图标重新打开。登录项绑定 EXE 路径，升级后如有需要请在新版重新勾选。Mac 的「…」可查看 Windows 版本，面板将显示本次请求是否由 Mac 确认。
-4. Windows 面板上方的「Mac 主工作」「Windows 双屏」由 Mac 协调输入源与系统布局。下方「本机回退」只调整 Windows 输出，断网后可用，必要时用 HKC 物理按键选输入源。画中画期间请先关闭预览。
-5. 回退时先退出新版，再启动原来的 0.6.1。无需删除配置、重置 Deskflow 或降低系统安全设置。
-
-## 日常操作
-
-- ⌃⌥⌘1 回到 Mac，选择 HDMI 并设为 Windows 仅 Dell。Windows 离线时仍尝试 HDMI。
-- ⌃⌥⌘2 切换 Windows，核实双屏后才发送 DP，要求 Mac 内屏打开。内屏上显示切回按钮。Mac 会尝试临时停用本机 HKC 桌面，消除鼠标经过的不可见区域。切回时恢复 Mac 输出。若 Deskflow 正向 Windows 发送输入，请先将鼠标移回 Mac。
-- 以上操作也可用菜单完成。显示器输入状态取自硬件读数，若画面不符，可用 HKC 实体按键选 HDMI 或 DP，再用 Windows 托盘操作。菜单右上方省略号提供配置和画中画联调，不保存画面。
-- 分辨率菜单优先列出现有 2048 × 1152 HiDPI 75 Hz，需内屏活动。变更后 15 秒内确认。亮度松手写入并读回。输入源由 DDC 读回。
-- ⌥⌘P 打开或关闭画中画。Windows 0.4.1 及以上且处于 Mac 工作模式时优先横屏。点击“查看 Dell”可查看原竖屏。0.5 及以上显示实时帧率，点击画面开始控制，移出或按 Esc 释放。旧代理保留只看和单击模式。关闭窗口终止流。
-- 自动切换默认关，手动切换会关闭它。未完成实机插拔、信号丢失和锁屏验证，日常建议先用手动模式。
-
-## 横屏画中画日常操作
-
-Mac 主工作模式下按 ⌥⌘P。Dell 继续显示原桌面。选中 Windows 窗口后用 Windows 键 + Shift + → 将它移进横屏，反向用 ← 移回。也可以从 Dell 的右缘拖过去。Deskflow 正在控制 Windows 时先把指针移回 Mac，再按 Mac 快捷键。
-
-两端 0.5 及以上支持在画面中移动、左右键拖动、纵向滚动及输入文字。Mac 指针用于定位，视频没有独立的 Windows 光标。先点击要操作的窗口。键盘只发给该屏幕上的前台窗口，常用 ⌘C、⌘V、⌘A、⌘Z 映射到 Windows Ctrl 组合，使用 Windows 剪贴板。Esc 用于释放控制。拖出画面将松开鼠标，不能拖出画面去操作 Dell。全局快捷键、长按物理按键和游戏相对鼠标未实现。画面控制与 Deskflow 共用 Windows 指针，建议把浮窗放在远离跨屏边缘的位置。
-
-取消浮窗“键鼠”即可只看，Windows 托盘可取消“允许画中画键鼠”停止输入，设置会保存。若启用了旧 EXE 登录启动，需要在新版托盘重新勾选。
-
-Mac 模式从内屏向右依次是 HKC 和 Dell。Windows 双屏时从内屏向右依次是 Windows HKC 和 Dell。横屏预览时，Windows 在 Dell 右侧临时增加桌面，共用 HKC 的 DP 链路，实际显示保持 HDMI。预览窗口关闭后会收回扩展，直接切模式也会先退出横屏。桌面临时扩展依赖 HKC 双线连接。
-
-两端 1.0 保留 2560×1440 原图，Dell 竖屏保留 1080×1920。底栏显示实际源图尺寸。需要读小字时点“放大 2×”，按住 ⌥ 拖动画面定位，再点“显示全部”还原。画面无变化时显示“静止”。如果仍显示 1280×720，请检查当前运行的 Windows 代理版本。诊断菜单的“测试横屏并恢复”测量 300 帧全量编码、传输、解码吞吐。静态时重复使用最近的纹理，不代表 300 个不同的桌面画面。
-
-## 本地开发
-
-Apple Silicon，Swift Command Line Tools，.NET 10 SDK 在 PATH 或 build/sdk。依次运行 ./build.sh、./test.sh 和 ./build-windows.sh。测试绑定 127.0.0.1，模拟拓扑和图像，不会切换真实屏幕。产物位于 build/DualDesk.app 与 build/windows/DualDesk-Windows.exe。交付到 Windows 时另命名为 DualDesk-1.0.0.exe，以保留旧版回退。应用为本地临时签名，EXE 为未签名的自包含 win-x64 程序，不用于公开分发。
-
-可用 ~/Applications/DualDesk.app/Contents/MacOS/DualDesk --inspect --ddc 查看本机屏幕与最近一次后台状态。加 --preview 和未使用的 PNG 路径会导出菜单。第三方 [m1ddc](https://github.com/waydabber/m1ddc) 固定 13d3c78010cf0d6e04cbfd5875cf55c2eaa2d5c7，保留 MIT 许可。其 Apple Silicon 通信调用可能受系统更新影响。
-
-[设计](docs/Design.md) · [实测进度](docs/Progress.md) · [Windows 交接](Windows/README.md)。两端不要同步私钥、缓存或设备配对文件。
-
-## 实机回归
-
-以下测试会改变实际输出，请先确保两端空闲、Mac 内屏打开、HKC 显示 HDMI，Windows 仅 Dell。先构建应用并退出 Mac 菜单栏程序，Windows 1.0 保持在线。测试期间不要同时启动其他 Mac 主控。
-
-- `./test-hardware.sh --live 1` 验证一次 Windows 双屏和 Mac 主工作往返。最后的数字可设为 1 到 20。检测到近期键鼠活动会在下一轮前停止。
-- `./test-hardware.sh --live-interrupt` 在临时横屏上持续解码约一分钟，随后直接退出测试进程。重新打开 Mac 应用，检查 Windows 是否自动恢复仅 Dell，HKC 是否仍为 HDMI。
-- 每次测试结束后重新打开 Mac 菜单栏应用。如布局异常，优先用内屏上的 Mac 主工作快捷键或 Windows 面板本机回退，并检查 HKC 输入源。
+**Further reading in Chinese** · [User guide](docs/guides/devices.md) · [Implementation and tests](Devices/README.md) · [Architecture](docs/02_系统架构设计文档_SAD.md) · [Roadmap](docs/01_产品需求文档_PRD.md#交付顺序)
