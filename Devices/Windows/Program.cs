@@ -15,26 +15,30 @@ static class Program
     static void Main()
     {
 #pragma warning disable WPF0001 // Follow the OS Fluent theme on .NET 10.
+        ScreenService.SetProcessDpiAwarenessContext(new IntPtr(-4));
         var app = new Application { ThemeMode = ThemeMode.System };
 #pragma warning restore WPF0001
         try
         {
             using var link = new Link(Path.Combine(Environment.GetFolderPath(
                 Environment.SpecialFolder.LocalApplicationData), "DualDeskDevices"), receiver:new InputSink(RemoteInput.Send) { Desktop = RemoteInput.Desktop });
+            ScreenService.Refresh(link);
+            Microsoft.Win32.SystemEvents.DisplaySettingsChanged+=(_,_)=>app.Dispatcher.InvokeAsync(()=>ScreenService.Refresh(link));
             long escapeStart = 0;
             using var escape = new System.Threading.Timer(_ => {
                 var current = link.View();
-                if (!current.InputWanted || !RemoteInput.Escape) { escapeStart = 0; return; }
+                if (!current.InputWanted || current.Shared && !current.Across || !RemoteInput.Escape) { escapeStart = 0; return; }
                 if (escapeStart == 0) escapeStart = Environment.TickCount64;
                 if (Environment.TickCount64 - escapeStart >= 650) link.Run(new("endInput","",current.InputSession));
             });
-            link.Changed += state => escape.Change(state.InputWanted ? 0 : -1,30);
+            link.Changed += state => escape.Change(state.InputWanted && (!state.Shared || state.Across) ? 0 : -1,30);
             using var tray = new Forms.NotifyIcon {
                 Icon = System.Drawing.SystemIcons.Application, Visible = true,
                 Text = "DualDesk · 暂无共享", ContextMenuStrip = new Forms.ContextMenuStrip()
             };
             using var bridge = new ClipboardBridge(link,app.Dispatcher);
             using var parking = new CursorParking();
+            using var edgeSender = new MacEdge(link);
             var window = new Dashboard(link);
             void Restore() { window.Show(); window.WindowState = WindowState.Normal; window.Activate(); }
             tray.Click += (_,_) => Restore();
@@ -50,6 +54,7 @@ static class Program
                     tray.ShowBalloonTip(5000,"DualDesk","收到键鼠请求，打开设备中心查看并决定是否允许。",Forms.ToolTipIcon.Info);
                 pendingRequest = s.InputRequest;
                 parking.Update(s);
+                edgeSender.Update(s);
                 tray.Text = s.Online == "" ? "DualDesk · 未连接 · 暂无共享" : "DualDesk · 已连接 · " + Dashboard.Sharing(s);
                 window.Render(s);
             });
@@ -62,9 +67,13 @@ static class Program
     }
 }
 
-sealed class Dashboard : Window
+sealed partial class Dashboard : Window
 {
     readonly Link link;
+    readonly DesktopPanel board;
+    int flash;
+    bool settingsOpen;
+    string editingPeer="";
     readonly StackPanel sidebar = new() { Margin = new Thickness(16,28,16,16) };
     readonly StackPanel page = new() { Margin = new Thickness(32,28,32,32) };
     readonly TextBlock status = Label("");
@@ -77,8 +86,9 @@ sealed class Dashboard : Window
     public Dashboard(Link service)
     {
         link = service;
+        board=new(service);
         Title = "DualDesk";
-        Width = 930; Height = 740; MinWidth = 810; MinHeight = 550;
+        Width = 1060; Height = 790; MinWidth = 810; MinHeight = 550;
         WindowStartupLocation = WindowStartupLocation.CenterScreen;
         var root = new DockPanel();
         var rail = new Border {
@@ -90,6 +100,16 @@ sealed class Dashboard : Window
         detail.Content = page;
         root.Children.Add(detail);
         Content = root;
+        PreviewKeyDown+=(_,e)=>{
+            if (e.Key==System.Windows.Input.Key.N &&
+                System.Windows.Input.Keyboard.Modifiers==System.Windows.Input.ModifierKeys.Control &&
+                link.View().Online=="" && link.View().Remaining==0)
+            {
+                address.Clear();
+                link.Run(new("add"));
+                e.Handled=true;
+            }
+        };
         Closing += (_,e) => {
             if (link.View().Remaining > 0) link.Run(new("stop"));
             e.Cancel = true;
@@ -123,8 +143,10 @@ sealed class Dashboard : Window
         }
         return row;
     }
-    void Select(string value)
+    void Select(string value,bool settings=false)
     {
+        settingsOpen=settings;
+        detail.ScrollToTop();
         selection = value;
         signature = "";
         address.Clear();
@@ -146,8 +168,10 @@ sealed class Dashboard : Window
     public static string Sharing(Snapshot s) {
         var items = new System.Collections.Generic.List<string>();
         if (s.Wanted.Length > 0) items.Add(ClipboardStatus(s));
+        if (s.Shared) items.Add(s.OnMac ? "正在使用 Windows 键鼠" : s.Across ? "正在使用 Mac 键鼠" : "键鼠共享就绪");
+        else if (s.ReverseRequest!="") items.Add(s.ReverseToken=="" ? "等待 Mac 允许" : s.MacEdge ? (s.OnMac ? "正在控制 Mac · Esc 停止" : "跨屏到 Mac 已就绪") : "Mac 控制区已就绪");
         if (s.InputRequest != "") items.Add("键鼠待确认");
-        if (s.InputWanted) items.Add(s.InputSession == "" ? "等待键鼠" : s.Edge == "" ? "接收键鼠" : s.Across ? "跨屏控制中" : "跨屏就绪");
+        if (!s.Shared && s.InputWanted) items.Add(s.InputSession == "" ? "等待键鼠" : s.Edge == "" ? "接收键鼠" : s.Across ? "跨屏控制中" : "跨屏就绪");
         return items.Count == 0 ? "暂无共享" : string.Join("、",items);
     }
     static UIElement LayoutPreview(string mac,string windows,string side)
@@ -173,9 +197,13 @@ sealed class Dashboard : Window
 
     public void Render(Snapshot s)
     {
+        if (flash!=s.Flash) { flash=s.Flash; ScreenService.Identify(s.Monitors); }
         status.Text = s.Status;
+        status.Visibility=s.Online=="" || !s.Modern ||
+            new[]{"失败","异常","超时","拒绝","无法","不兼容"}.Any(s.Status.Contains) ? Visibility.Visible : Visibility.Collapsed;
         timer.Text = "剩余 " + s.Remaining + " 秒";
         if (previous != s.Online && s.Online != "") selection = s.Online;
+        if (signature=="" && previous=="" && selection=="" && !IsLoaded) selection=s.Selected;
         if (s.InputRequest != "" && lastRequest != s.InputRequest)
         {
             selection = s.Online;
@@ -199,14 +227,36 @@ sealed class Dashboard : Window
             sidebar.Children.Add(button);
         }
         sidebar.Children.Add(Label("DualDesk",22));
-        Nav("本机与设置", () => Select(""));
-        sidebar.Children.Add(Label("可信设备"));
+        Nav("我的桌面", () => Select(""));
+
+        sidebar.Children.Add(Label("我的设备"));
         foreach (var p in s.Peers)
-            Nav((p.Alias == "" ? p.Name : p.Alias) + "\n" + (p.Id == s.Online ? "已连接" : "离线") + " · " + p.Id[..8], () => Select(p.Id));
+            Nav((p.Alias == "" ? p.Name : p.Alias) + "\n" + (p.Id == s.Online ? "已连接" : "离线"), () => Select(p.Id));
         if (s.Online == "") Nav("＋  添加设备", () => { address.Clear(); link.Run(new("add")); },true);
+        sidebar.Children.Add(new Separator {Margin=new Thickness(0,16,0,10)});
+        Nav("设置",()=>Select(selection,true),settingsOpen);
         var online = s.Peers.FirstOrDefault(p => p.Id == s.Online);
-        Add(Label(online == null ? "未连接  ·  暂无共享" : online.Name + "  ·  已连接  ·  " + Sharing(s),18));
+        var header=new DockPanel();
+        if(s.Selected!="")
+        {
+            var disconnect=ActionButton("断开连接",()=>link.Run(new("stop")));
+            DockPanel.SetDock(disconnect,Dock.Right);
+            header.Children.Add(disconnect);
+        }
+        header.Children.Add(Label(online==null ? "未连接" : (online.Alias=="" ? online.Name : online.Alias)+"  ·  已加密连接",18));
+        Add(header);
         Add(status);
+        if(s.Modern && s.InputRequest!="")
+        {
+            bool pad=s.RequestedEdge=="";
+            Add(Label(pad ? "允许这台 Mac 通过控制区操作 Windows？" : "允许这台 Mac 跨屏控制 Windows？",17));
+            Add(Row(ActionButton("允许并记住",()=>link.Run(new(pad?"trustPad":"always",s.InputRequest,s.Online)),true),
+                ActionButton("拒绝",()=>link.Run(new("rejectInput",s.InputRequest,s.Online)))));
+        }
+        if (s.ReverseToken!="" && !s.MacEdge)
+            Add(ActionButton("停止窗口控制",()=>link.Run(new("stopMac",s.ReverseRequest,s.Online))));
+        if (s.InputWanted && s.Edge=="")
+            Add(ActionButton("停止窗口控制",()=>link.Run(new("endInput","",s.InputSession))));
         if (s.Remaining > 0)
         {
             Add(Label("添加设备",26));
@@ -216,8 +266,16 @@ sealed class Dashboard : Window
                 Add(Label(s.Pending));
                 Add(Label(s.Code,36));
                 if (s.Confirmed) Add(Label("已确认，等待对方确认"));
-                else Add(ActionButton("两端一致，确认配对", () => link.Run(new("yes","",s.Ticket)),true));
-                Add(Label("配对后可直接使用剪贴板设置。需要跨屏时，在 Mac 摆放设备并发起请求。"));
+                else {
+                    var edge=new CheckBox {Content="键鼠共享"};
+                    var text=new CheckBox { Content="持续双向同步新复制的文本" };
+                    Add(edge);
+                    Add(Label("两台电脑都能跨屏控制对方，选择会保存在本机。",12));
+                    Add(text);
+                    Add(ActionButton("两端一致，确认配对", () => link.Run(new(edge.IsChecked==true?"trustBoth":"yes","",s.Ticket,
+                        text.IsChecked==true ? [1]:null)),true));
+                    Add(Label("两端勾选相同项目即可长期使用，也可以只配对。"));
+                }
             }
             else
             {
@@ -231,8 +289,26 @@ sealed class Dashboard : Window
             Add(ActionButton("拒绝并取消", () => link.Run(new("cancel","",s.Ticket))));
             return;
         }
-        if (s.Selected != "") Add(ActionButton("停止并断开", () => link.Run(new("stop"))));
-        var peer = s.Peers.FirstOrDefault(p => p.Id == selection);
+        var peer = selection=="" ? online : s.Peers.FirstOrDefault(p => p.Id == selection);
+        if(settingsOpen)
+        {
+            Add(Row(Label("设置    ",26),ActionButton("返回桌面",()=>Select(selection))));
+            var general=new StackPanel();
+            general.Children.Add(Label("通用",18));
+            general.Children.Add(ScreenService.Login());
+            if(s.LastStop!="") general.Children.Add(Label("最近一次中断    "+s.LastStop,13));
+            Add(Section(general));
+            if(peer==null) { Add(Label("从侧栏选择一台设备，再打开设置管理它的权限和地址。")); return; }
+            DeviceOptions(s,peer);
+            return;
+        }
+        Add(Row(Label("屏幕排列    ",20),ActionButton("识别屏幕",()=>link.Run(new("identify"))),
+            ActionButton("−",()=>board.Zoom(1/1.2)),ActionButton("适应",()=>board.Zoom(0)),ActionButton("＋",()=>board.Zoom(1.2))));
+        var last=s.Online=="" ? s.Peers.FirstOrDefault(p=>p.Id==selection)?.LastDesk : null;
+        if (last!=null) Add(Label("对方离线 · 上次的屏幕排列"));
+        board.Update(s,last);
+        Add(board);
+        if (s.Board!=null) Add(Label(s.Board.FitSide!="" ? "两端对齐 · 拖动可换边，沿绿色接缝跨屏":"拖动调整位置，沿绿色接缝跨屏",12));
         if (peer == null)
         {
             Add(new Border {
@@ -240,22 +316,18 @@ sealed class Dashboard : Window
                 Background = new LinearGradientBrush(Color.FromArgb(45,65,145,255),Color.FromArgb(22,0,180,170),30),
                 Child = Label(s.Name + "\n本机  ·  " + s.Id[..12],22)
             });
-            Add(Label("连接与隐私",20));
+
             Add(Label("仅在添加设备时公开本机名称，限时 90 秒。"));
-            Add(Label("配对后默认关闭所有权限。断开后可添加另一台设备。"));
-            Add(Label("选择已连接设备，两端分别开始共享新复制的文本或图片。"));
-            Add(new Expander { Header = "可配置的功能", Content = Label(string.Join("  ·  ",s.Features)) });
+            Add(Label("配对时可选择长期启用的项目，断开后可添加另一台设备。"));
+            Add(Label("选择设备即可管理键鼠和剪贴板。"));
+
             return;
         }
         string id = peer.Id;
-        alias.Text = peer.Alias;
-        Add(Label(peer.Name + "  ·  " + id[..12],20));
-        if (s.Online != id) Add(ActionButton("连接", () => link.Run(new("connect","",id)),true));
-        var options = new StackPanel();
-        options.Children.Add(Row(alias,ActionButton("保存备注", () => link.Run(new("alias",alias.Text,id)))));
-        options.Children.Add(Row(address,ActionButton("验证新地址并连接", () => link.Run(new("connect",address.Text,id)))));
-        Add(new Expander { Header = "本机备注与地址  ·  " + peer.Address, Content = options });
-        if (s.Online == id && s.Clipboard)
+        if(s.Online==id && s.Modern) Add(SharingPanel(s,peer));
+        if (s.Online != id)
+            Add(Row(Label(peer.Name+"   ",18),ActionButton("连接", () => link.Run(new("connect","",id)),true)));
+        if (s.Online == id && s.Clipboard && !s.Modern)
         {
             if (s.InputAvailable)
             {
@@ -299,10 +371,63 @@ sealed class Dashboard : Window
             Add(new Expander { Header = "单向共享", Content = actions });
             if (s.Wanted.Length > 0) Add(ActionButton("停止剪贴板", () => link.Run(new("pauseClipboard"))));
         }
+    }
+
+    static Border Section(UIElement content)=>new() {
+        Child=content,Padding=new Thickness(18,12,18,12),Margin=new Thickness(0,8,0,8),
+        Background=new SolidColorBrush(Color.FromArgb(12,100,136,174)),
+        BorderBrush=new SolidColorBrush(Color.FromArgb(38,100,136,174)),
+        BorderThickness=new Thickness(1),CornerRadius=new CornerRadius(14)
+    };
+
+    void DeviceOptions(Snapshot s, PeerView peer)
+    {
+        string id=peer.Id;
+        if(editingPeer!=id) { alias.Text=peer.Alias; address.Clear(); editingPeer=id; }
+        var group=new StackPanel();
+        group.Children.Add(Label(peer.Alias=="" ? peer.Name : peer.Alias,18));
+        void Add(UIElement item)=>group.Children.Add(item);
+        page.Children.Add(Section(group));
+        if(s.Online==id && s.Board is {} map)
+        {
+            if(s.CanFit)
+            {
+                bool fitted=map.FitSide!="";
+                var mode=new ComboBox { ItemsSource=new[]{"两端对齐","自定义"},SelectedIndex=fitted?0:1,
+                    Width=200,Margin=new Thickness(24,0,0,0) };
+                mode.SelectionChanged+=(_,_)=>{
+                    if(mode.SelectedIndex>=0 && (mode.SelectedIndex==0)!=fitted)
+                        link.Run(new("alignment",mode.SelectedIndex==0?"fit":"custom",id));
+                };
+                Add(Row(Label("跨屏方式"),mode));
+                Add(Label(fitted ? "沿相邻边按比例跨屏。切回自定义可恢复原来的错位排列。" :
+                    "按画板上的位置跨屏，只有绿色接缝可以通过。拖动屏幕组调整位置。",13));
+            }
+            else Add(Label("两台电脑都升级后可选择跨屏方式。",13));
+            Add(new Separator {Margin=new Thickness(0,8,0,8)});
+        }
+        var options = new StackPanel();
+        options.Children.Add(Label(peer.Name+"  ·  "+id[..12]));
+        options.Children.Add(Row(alias,ActionButton("保存备注", () => link.Run(new("alias",alias.Text,id)))));
+        options.Children.Add(Label(peer.Address));
+        options.Children.Add(Row(address,ActionButton("验证新地址并连接", () => link.Run(new("connect",address.Text,id)))));
+        Add(new Expander { Header = "设备详情与地址", Content = options });
         var advanced = new StackPanel();
-        Add(new Expander { Header = "高级 · 单向授权与核对", Content = advanced });
-        advanced.Children.Add(Label("发送至该设备或接收它的数据。勾选后还需开始共享。取消勾选即撤权。其他功能暂时只保存许可。"));
-        foreach (var feature in s.Features)
+        if (s.ReverseAvailable && !(peer.AutoInput && peer.AutoReverse) && s.Online==id && !s.InputWanted && s.InputRequest=="" && s.ReverseRequest=="")
+            advanced.Children.Add(ActionButton("打开 Mac 主屏控制区",()=>{
+                link.Run(new("requestMac","",s.Online));
+                var current=link.View();
+                if (current.ReverseRequest!="" && !current.MacEdge) new MacPad(link,current) { Owner=this }.Show();
+            }));
+        if(s.Modern && s.Online==id)
+            foreach(var direction in peer.Grants.Where(g=>g.EndsWith("文本") || g.EndsWith("图片")))
+            {
+                bool on=s.Wanted.Contains(direction);
+                advanced.Children.Add(ActionButton((on?"停止":"临时开启")+direction,()=>link.Run(new(on?"pause":"share",direction,id))));
+            }
+        Add(new Expander { Header = "共享权限与控制区", Content = advanced });
+        advanced.Children.Add(Label("发送至该设备或接收它的数据。勾选后还需开始共享。取消勾选即撤权。取消接收键鼠也会撤销已记住的控制区权限。"));
+        foreach (var feature in s.Features.Where(f=>f is "键鼠输入" or "文本" or "图片"))
         {
             var title = Label(feature);
             title.Width = 160;

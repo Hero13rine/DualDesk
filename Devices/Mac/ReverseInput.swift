@@ -1,0 +1,165 @@
+import AppKit
+
+struct ReverseStroke: Decodable {
+    let Kind:String
+    let X,Y:Int
+}
+struct ReverseBatch: Decodable {
+    let Token:String
+    let Events:[ReverseStroke]
+}
+
+// Only a locally approved request can arm the receiver.
+final class MacReceiver {
+    private var approved="", token=""
+    private var keys:[UInt16]=[], buttons:[Int]=[]
+    private var point=CGPoint.zero
+    private var bounds=CGRect.zero
+    private var panels:[CGRect]?
+    private var entered=false
+    private var last=0.0
+    private var timer:Timer?
+    private let post:(CGEvent)->Void
+    private let cursor:ReturnedCursor
+    var cancel:()->Void = {}
+    init(cursor:ReturnedCursor=ReturnedCursor(),post:@escaping (CGEvent)->Void = { $0.post(tap:.cghidEventTap) }) {
+        self.cursor=cursor
+        self.post=post
+    }
+
+    func approve(_ request:String) {
+        stop()
+        approved=request
+    }
+    func update(_ request:String, _ next:String, panels:[CGRect]?=nil) {
+        if request.isEmpty || request != approved { stop(); return }
+        if next.isEmpty { return }
+        if token==next { return }
+        guard token.isEmpty else { fail(); return }
+        token=next
+        self.panels=panels
+        bounds=panels?.reduce(CGRect.null){ $0.union($1) } ?? CGDisplayBounds(CGMainDisplayID())
+        guard !bounds.isEmpty else { fail(); return }
+        point=CGPoint(x:bounds.midX,y:bounds.midY)
+        last=ProcessInfo.processInfo.systemUptime
+        timer=Timer(timeInterval:0.2,repeats:true) { [weak self] _ in
+            guard let self else { return }
+            self.cursor.pulse()
+            if ProcessInfo.processInfo.systemUptime-self.last>1.2 { self.fail() }
+        }
+        RunLoop.main.add(timer!,forMode:.common)
+    }
+    private func fail() { stop(); cancel() }
+    func stop() {
+        timer?.invalidate()
+        timer=nil
+        approved=""; token=""
+        cursor.restore()
+        panels=nil
+        entered=false
+        releaseHeld()
+    }
+    private func releaseHeld() {
+        for b in buttons.reversed() { button(b,false) }
+        for k in keys.reversed() { key(k,false) }
+        buttons=[]; keys=[]
+    }
+    func receive(_ batch:ReverseBatch, arrived:Double) {
+        guard !token.isEmpty, token==batch.Token else { return }
+        let now=ProcessInfo.processInfo.systemUptime
+        guard now-arrived<0.5, now-last<1.2, panels != nil || bounds==CGDisplayBounds(CGMainDisplayID()) else { fail(); return }
+        last=now
+        if !batch.Events.isEmpty && !AXIsProcessTrusted() { fail(); return }
+        for s in batch.Events {
+            guard token==batch.Token else { return }
+            handle(s)
+        }
+    }
+    private func handle(_ s:ReverseStroke) {
+        if let panels {
+            if s.Kind=="enter" {
+                cursor.restore()
+                releaseHeld()
+                entered=true
+                return
+            }
+            guard entered else { fail(); return }
+            if s.Kind=="leave" {
+                releaseHeld()
+                entered=false
+                if let display=panels.first(where:{$0.contains(point)}) {
+                    cursor.park(at:point,on:display)
+                }
+                return
+            }
+        }
+        apply(s)
+    }
+
+    private var flags:CGEventFlags {
+        var f:CGEventFlags=[]
+        if keys.contains(55) { f.insert(.maskCommand) }
+        if keys.contains(56) { f.insert(.maskShift) }
+        if keys.contains(58) { f.insert(.maskAlternate) }
+        return f
+    }
+    private func emit(_ e:CGEvent?) {
+        guard let e else { return }
+        e.setIntegerValueField(.eventSourceUserData,value:ReturnedCursor.marker)
+        e.flags=flags
+        post(e)
+    }
+    private func key(_ k:UInt16,_ down:Bool) {
+        let repeatKey=keys.contains(k)
+        if !down && !repeatKey { return }
+        if down && !repeatKey { keys.append(k) }
+        if !down { keys.removeAll { $0==k } }
+        let event=CGEvent(keyboardEventSource:nil,virtualKey:k,keyDown:down)
+        if [55,56,58].contains(k) { event?.type = .flagsChanged }
+        else if down && repeatKey { event?.setIntegerValueField(.keyboardEventAutorepeat,value:1) }
+        emit(event)
+    }
+    private func mouse(_ b:Int,_ type:CGEventType) {
+        let button:CGMouseButton=b==2 ? .right : b==3 ? .center : .left
+        let event=CGEvent(mouseEventSource:nil,mouseType:type,mouseCursorPosition:point,mouseButton:button)
+        if type != .mouseMoved { event?.setIntegerValueField(.mouseEventClickState,value:1) }
+        emit(event)
+    }
+    private func button(_ b:Int,_ down:Bool) {
+        guard buttons.contains(b) != down else { return }
+        if down { buttons.append(b) } else { buttons.removeAll { $0==b } }
+        switch b {
+        case 1: mouse(b,down ? .leftMouseDown:.leftMouseUp)
+        case 2: mouse(b,down ? .rightMouseDown:.rightMouseUp)
+        default: mouse(b,down ? .otherMouseDown:.otherMouseUp)
+        }
+    }
+    private static let codes:[Int:UInt16] = {
+        var result:[Int:UInt16]=[16:56,17:55,18:58]
+        for (code,vk) in ControlSurface.extraKeys { result[vk]=code }
+        for (code,vk) in ControlSurface.keys { result[vk]=code }
+        return result
+    }()
+    private func apply(_ s:ReverseStroke) {
+        switch s.Kind {
+        case "move":
+            point=CGPoint(x:bounds.minX+CGFloat(s.X)*(bounds.width-1)/65535,
+                          y:bounds.minY+CGFloat(s.Y)*(bounds.height-1)/65535)
+            if let panels {
+                point.x=point.x.rounded()
+                point.y=point.y.rounded()
+                guard panels.contains(where:{$0.contains(point)}) else { fail(); return }
+            }
+            let b=buttons.last ?? 0
+            mouse(b,b==1 ? .leftMouseDragged : b==2 ? .rightMouseDragged : b==3 ? .otherMouseDragged : .mouseMoved)
+        case "key": if let k=Self.codes[s.X] { key(k,s.Y==1) }
+        case "button": button(s.X,s.Y==1)
+        case "wheel":
+            emit(CGEvent(scrollWheelEvent2Source:nil,units:.pixel,wheelCount:1,wheel1:Int32(s.X),wheel2:0,wheel3:0))
+        default: break
+        }
+    }
+    #if TRIAL
+    func simulate(_ s:ReverseStroke) { handle(s) }
+    #endif
+}

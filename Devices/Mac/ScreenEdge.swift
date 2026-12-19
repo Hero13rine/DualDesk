@@ -33,11 +33,14 @@ enum ScreenEdge: String, CaseIterable {
 }
 
 struct Crossing {
-    let edge: ScreenEdge
-    let display: CGRect
+    var edge: ScreenEdge
+    var display: CGRect
     let size: CGSize
     var depth: CGFloat
     var fraction: CGFloat
+    var map:DesktopMap?
+    var point = CGPoint.zero
+    var panel = CGRect.zero
     let inset: CGFloat = 12
     // Suppress ordinary edge moves. Only retire a system hover when we
     // entered from outside this work area or hit its Dock/menu bar.
@@ -60,6 +63,20 @@ struct Crossing {
         return true
     }
     var position: String {
+        if let map {
+            var bounds=map.bounds
+            var point=self.point
+            if map.fitted, let index=map.remote.firstIndex(of:panel) {
+                let native=map.Target[index].rect
+                point.x=native.minX+(point.x-panel.minX)*native.width/panel.width
+                point.y=native.minY+(point.y-panel.minY)*native.height/panel.height
+                bounds=map.nativeBounds
+            }
+            func normalize(_ v:CGFloat,_ length:CGFloat)->Int {
+                min(65535,max(0,Int(((floor(v)+0.5)*65536/length).rounded(.down))))
+            }
+            return "move,\(normalize(point.x-bounds.minX,bounds.width)),\(normalize(point.y-bounds.minY,bounds.height))"
+        }
         let progress = depth / ((edge.horizontal ? size.width : size.height)-1)
         let axis = edge.sign > 0 ? progress : 1-progress
         let (x,y) = edge.horizontal ? (axis,fraction) : (fraction,axis)
@@ -76,6 +93,7 @@ struct Crossing {
         }
     }
     mutating func move(_ delta: CGPoint, dragging: Bool) -> Bool {
+        if let map { return advance(delta,held:dragging,map:map) }
         let h = edge.horizontal
         let next = depth + edge.sign * (h ? delta.x : delta.y)
         depth = min((h ? size.width : size.height)-1,max(0,next))
@@ -139,6 +157,8 @@ final class EdgeControl {
     private var session = ""
     private var side: ScreenEdge = .right
     private var size = CGSize.zero
+    private var routes=[DesktopMap.Seam]()
+    private var board:DesktopMap?
     private var displays: [CGRect] = []
     private var reserved = NSEdgeInsets()
     private var lastLocal = CGPoint.zero
@@ -181,7 +201,7 @@ final class EdgeControl {
         if lastToken == s.InputSession { return }
         lastToken = s.InputSession
         stop()
-        guard let side = ScreenEdge(rawValue:s.Edge) else { return }
+        guard let side = s.Shared==true ? s.Board?.seams.first?.edge : ScreenEdge(rawValue:s.Edge) else { return }
         extended = s.ExtendedInput
         mapping = ShortcutMapping(windowsKey:s.WindowsKey)
         session = s.InputSession
@@ -198,6 +218,13 @@ final class EdgeControl {
             reserved.left = max(reserved.left,v.minX-f.minX)
             reserved.right = max(reserved.right,f.maxX-v.maxX)
             return CGDisplayBounds(id)
+        }
+        board=s.Modern ? s.Board : nil
+        routes=board?.seams ?? []
+        if s.Modern {
+            guard let board, board.Source == MonitorRect.current(), board.nativeBounds.size==size, !routes.isEmpty else {
+                cancel("屏幕布局已变化，请等待重新识别。"); return
+            }
         }
         lastLocal = CGEvent(source:nil)?.location ?? .zero
         motion = tap([.mouseMoved])
@@ -290,6 +317,11 @@ final class EdgeControl {
         return handle(type,e)
     }
     #endif
+    private func entrance(_ p:CGPoint,_ d:CGPoint,_ previous:CGPoint)->Crossing? {
+        let live = { CGEvent(source:nil)?.location ?? previous }
+        if let board { return board.entrance(p,d,using:routes,livePosition:live) }
+        return side.entrance(p,d,displays:displays,remote:size,livePosition:live)
+    }
     private func handle(_ type:CGEventType,_ e:CGEvent) -> Bool {
         guard !session.isEmpty else { return false }
         if type == .tapDisabledByTimeout || type == .tapDisabledByUserInput {
@@ -302,6 +334,8 @@ final class EdgeControl {
                !CGEvent.tapIsEnabled(tap:keyboard) { return false }
             cancel("系统暂停了输入监听，已停止跨屏。"); return false
         }
+        // A remote move at a seam must never trigger a crossing back.
+        if e.getIntegerValueField(.eventSourceUserData)==ReturnedCursor.marker { return false }
         if type == .mouseMoved, let origin {
             guard origin.accept(e) else { return true }
             self.origin = nil
@@ -312,8 +346,7 @@ final class EdgeControl {
             if type == .mouseMoved { lastLocal = e.location }
             guard type == .mouseMoved,
                   e.flags.intersection([.maskShift,.maskControl,.maskAlternate,.maskCommand]).isEmpty,
-                  let entry = side.entrance(e.location,delta,displays:displays,remote:size,
-                                            livePosition:{ CGEvent(source:nil)?.location ?? previous }) else { return false }
+                  let entry = entrance(e.location,delta,previous) else { return false }
             if let controls {
                 // A key-down handled on Mac must also finish on Mac. Only
                 // sample held state at a candidate entry, never log local keys.

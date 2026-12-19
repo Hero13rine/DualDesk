@@ -130,7 +130,12 @@ struct DeviceLayout: View {
 
 struct PairConfirmation: View {
     let d: StateData
-    let confirm: (String) -> Void
+    let confirm: (String,String,Bool) -> Void
+    private final class Model:ObservableObject {
+        @Published var keyboard="yes"
+        @Published var text=false
+    }
+    @StateObject private var model=Model()
     private final class Draft: ObservableObject { @Published var side: String? }
     @StateObject private var draft = Draft()
     var body: some View {
@@ -145,9 +150,12 @@ struct PairConfirmation: View {
             if d.Confirmed {
                 Text("已确认，等待对方确认").foregroundStyle(.secondary)
             } else {
-                Button("两端一致，确认配对") { confirm(placement) }
+                Toggle("键鼠共享",isOn:Binding(get:{model.keyboard=="trustBoth"},set:{model.keyboard=$0 ? "trustBoth":"yes"}))
+                Text("两台电脑都能跨屏控制对方，选择会保存在本机。").font(.caption).foregroundStyle(.secondary)
+                Toggle("持续双向同步新复制的文本",isOn:$model.text)
+                Button("两端一致，确认配对") { confirm(placement,model.keyboard,model.text) }
                     .buttonStyle(.borderedProminent).controlSize(.large)
-                Text("配对不会开启共享。连接后可随时调整布局。").font(.caption).foregroundStyle(.secondary)
+                Text("两端勾选相同项目即可长期使用，也可以只配对。").font(.caption).foregroundStyle(.secondary)
             }
         }.frame(maxWidth:.infinity).padding(16).background(.blue.opacity(0.07),in:RoundedRectangle(cornerRadius:16))
     }

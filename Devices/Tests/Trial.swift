@@ -68,6 +68,105 @@ final class SyntheticWindow: NSWindow {
         let app = NSApplication.shared
         app.setActivationPolicy(.accessory)
         inputTrial()
+        var simulated:[CGEvent]=[]
+        let receiver=MacReceiver { simulated.append($0) }
+        receiver.approve("test")
+        receiver.update("test","valid")
+        receiver.receive(.init(Token:"expired",Events:[.init(Kind:"key",X:65,Y:1)]),arrived:ProcessInfo.processInfo.systemUptime)
+        precondition(simulated.isEmpty)
+        receiver.simulate(.init(Kind:"move",X:65535,Y:0))
+        receiver.simulate(.init(Kind:"key",X:17,Y:1))
+        receiver.simulate(.init(Kind:"key",X:67,Y:1))
+        receiver.simulate(.init(Kind:"button",X:1,Y:1))
+        receiver.simulate(.init(Kind:"move",X:30000,Y:40000))
+        receiver.stop()
+        precondition(simulated.map{$0.type} == [.mouseMoved,.flagsChanged,.keyDown,.leftMouseDown,.leftMouseDragged,.leftMouseUp,.keyUp,.flagsChanged])
+        precondition(simulated[2].flags.contains(.maskCommand) && !simulated.last!.flags.contains(.maskCommand))
+        precondition(simulated[2].getIntegerValueField(.keyboardEventKeycode)==8)
+        receiver.stop()
+        precondition(simulated.count==8)
+        print("PASS Mac synthetic reverse pointer, drag, Ctrl+C and release without posting")
+        receiver.approve("edge")
+        receiver.update("edge","session",panels:[CGRect(x:-800,y:-500,width:800,height:600),CGRect(x:0,y:0,width:900,height:600)])
+        receiver.simulate(.init(Kind:"enter",X:0,Y:0))
+        receiver.simulate(.init(Kind:"move",X:0,Y:0))
+        precondition(simulated.last?.location==CGPoint(x:-800,y:-500))
+        receiver.simulate(.init(Kind:"move",X:65535,Y:65535))
+        precondition(simulated.last?.location==CGPoint(x:899,y:599))
+        var invalidated=false
+        receiver.cancel={invalidated=true}
+        receiver.simulate(.init(Kind:"move",X:65535,Y:0))
+        precondition(invalidated && simulated.count==10)
+        print("PASS negative Mac origin, last pixel and no injection into screen gaps")
+        var visibility:[Bool]=[]
+        let parked=ReturnedCursor(cursor:LocalCursor(change:{ _,hide in
+            visibility.append(hide); return .success
+        },configure:{ _ in true },associate:{ _ in fatalError("receiver must keep trackpad linked") }),observe:false)
+        let mac=MacReceiver(cursor:parked) { e in
+            precondition(e.getIntegerValueField(.eventSourceUserData)==ReturnedCursor.marker)
+        }
+        mac.approve("seam")
+        mac.update("seam","active",panels:[CGRect(x:0,y:0,width:1280,height:800)])
+        func arrive() {
+            mac.simulate(.init(Kind:"enter",X:0,Y:0))
+            mac.simulate(.init(Kind:"move",X:3200,Y:24000))
+        }
+        func depart() { mac.simulate(.init(Kind:"leave",X:0,Y:0)) }
+        arrive(); depart()
+        parked.activity(ReturnedCursor.marker)
+        precondition(visibility == [true])
+        parked.activity(nil)
+        parked.activity(nil)
+        precondition(visibility == [true,false])
+        arrive(); depart(); arrive(); depart()
+        mac.update("","")
+        mac.stop()
+        precondition(visibility == [true,false,true,false,true,false])
+        print("PASS receiving Mac hides only after return, restores for local input, re-entry and disconnect")
+        let desk=DesktopMap(Source:[
+            MonitorRect(Key:"a",X:0,Y:-800,W:1280,H:800),
+            MonitorRect(Key:"b",X:0,Y:0,W:1280,H:800)],
+            Target:[MonitorRect(Key:"c",X:-1080,Y:0,W:1080,H:1400),
+                    MonitorRect(Key:"d",X:0,Y:0,W:1800,H:900)],
+            Shift:Offset(X:2360,Y:-700),Key:"sample")
+        precondition(desk.seams.count==2)
+        func right(_ y:CGFloat)->Crossing? { desk.entrance(CGPoint(x:1279,y:y),CGPoint(x:10,y:0),livePosition:{nil}) }
+        precondition(right(-750)==nil && right(-699)==nil && right(0)==nil)
+        var walk=right(-300)!
+        precondition(!walk.move(CGPoint(x:1100,y:0),dragging:false))
+        precondition(walk.panel==desk.remote[1])
+        precondition(!walk.move(CGPoint(x:0,y:1200),dragging:false) && walk.point.y<200)
+        precondition(!walk.move(CGPoint(x:-2000,y:0),dragging:true))
+        precondition(walk.panel==desk.remote[0])
+        precondition(walk.move(CGPoint(x:-10,y:0),dragging:false))
+        precondition(walk.display==desk.local[1] && walk.landing.y>190)
+        print("PASS two return seams, negative origin, held button, L-shaped desktop and gaps")
+        for edge in ScreenEdge.allCases {
+            let x=Int(edge.horizontal ? edge.sign*800:0)
+            let y=Int(edge.horizontal ? 0:edge.sign*800)
+            let square=MonitorRect(Key:"test",X:0,Y:0,W:800,H:800)
+            let m=DesktopMap(Source:[square],Target:[square],Shift:Offset(X:x,Y:y),Key:"test")
+            let p=CGPoint(x:400+x/2,y:400+y/2)
+            var crossing=m.entrance(p,CGPoint(x:x,y:y),livePosition:{p})!
+            precondition(crossing.move(CGPoint(x:-x,y:-y),dragging:false))
+            precondition(square.rect.contains(crossing.landing))
+        }
+        print("PASS all four V5 screen entry and return directions")
+        for side in ScreenEdge.allCases {
+            let square=MonitorRect(Key:"a",X:0,Y:0,W:800,H:800)
+            let raw=MonitorRect(Key:"b",X:-100,Y:200,W:side.horizontal ? 800:1600,H:side.horizontal ? 1600:800)
+            let dest=MonitorRect(Key:"b",X:side.horizontal ? Int(side.sign*800):0,Y:side.horizontal ? 0:Int(side.sign*800),W:800,H:800)
+            let map=DesktopMap(Source:[square],Target:[raw],Shift:Offset(X:0,Y:0),Key:"t",FitSide:side.rawValue,Projected:[dest])
+            let p=CGPoint(x:side.horizontal ? 400+side.sign*400:640,y:side.horizontal ? 640:400+side.sign*400)
+            let step=CGPoint(x:side.horizontal ? side.sign*10:0,y:side.horizontal ? 0:side.sign*10)
+            var route=map.entrance(p,step,livePosition:{p})!
+            let values=route.position.split(separator:",")
+            precondition(abs(Double(values[side.horizontal ? 2:1])!/65535-0.8)<0.002)
+            precondition(route.move(CGPoint(x:-step.x,y:-step.y),dragging:false))
+            precondition(abs(route.fraction-0.8)<0.002)
+        }
+        print("PASS fitted Mac edges map both ways at 80 percent across unequal displays")
+
         let nearby = [Candidate(Name:"Desktop",Address:"192.0.2.21"),Candidate(Name:"Desktop",Address:"192.0.2.22")]
         var drops = [String]()
         func drop(_ items:[String],_ candidates:[Candidate],_ side:ScreenEdge) -> Bool {
@@ -214,6 +313,14 @@ final class SyntheticWindow: NSWindow {
         precondition(!replay(.flagsChanged) && !replay(.mouseMoved,1) && !replay(.keyDown))
         event.flags = []
         precondition(!replay(.flagsChanged) && !replay(.keyDown) && transcript.isEmpty)
+        // Quartz can retain user data when the same event is reused with a zero marker.
+        let incomingMove=CGEvent(mouseEventSource:nil,mouseType:.mouseMoved,mouseCursorPosition:event.location,mouseButton:.left)!
+        incomingMove.flags=[]
+        incomingMove.setIntegerValueField(.mouseEventDeltaX,value:1)
+        incomingMove.setIntegerValueField(.eventSourceUserData,value:ReturnedCursor.marker)
+        precondition(incomingMove.getIntegerValueField(.eventSourceUserData)==ReturnedCursor.marker)
+        precondition(!edgeControl.replay(.mouseMoved,incomingMove,display:local,remote:remote) && transcript.isEmpty)
+        print("PASS remote cursor motion cannot start a second crossing")
         precondition(replay(.mouseMoved,1) && transcript.first == "enter,0,0")
         event.type = .keyDown
         event.setIntegerValueField(.keyboardEventKeycode,value:0)
@@ -437,17 +544,51 @@ final class SyntheticWindow: NSWindow {
         store.helper.waitUntilExit()
         precondition(store.helper.terminationStatus == 0)
         print("PASS Swift UI to .NET helper startup, add, cancel and clean exit")
-        for page in 0...6 {
-            let dark = page == 1 || page == 5
-            let connected = (2...4).contains(page) || page == 6
+        for page in 0...15 {
+            let dark = page == 1 || page == 5 || page == 8 || page == 14
+            let connected = (2...4).contains(page) || page >= 6
             var peer = Peer(Id:"FEDCBA987654",Name:"Desktop",Address:"192.0.2.22",Alias:"",Grants:["接收文本","发送文本","发送键鼠输入"])
             if page == 6 { peer.Placement = "left" }
-            let data = StateData(Name:"Notebook", Id:"0123456789ABCDEF", Addresses:["192.0.2.15"],
+            var data = StateData(Name:"Notebook", Id:"0123456789ABCDEF", Addresses:["192.0.2.15"],
                 Status: connected ? "剪贴板已启用，仅同步新复制的内容" : page == 5 ? "正在寻找附近设备，也可手动输入 IPv4 地址" : dark ? "请在两端核对全部字符，一致后分别确认" : "选择添加设备，在两台电脑上打开添加页",
-                Online:connected ? peer.Id : "", Remaining:dark ? 75 : 0, Candidates:page == 5 ? [Candidate(Name:"Desktop",Address:"192.0.2.22")] : [], Code: page == 1 ? "A0BCDE1234" : "",
+                Online:connected ? peer.Id : "", Remaining:dark && page<7 ? 75 : 0, Candidates:page == 5 ? [Candidate(Name:"Desktop",Address:"192.0.2.22")] : [], Code: page == 1 ? "A0BCDE1234" : "",
                 Pending:"Desktop · 1234567890", Ticket:"", Selected:"", Peers:connected ? [peer] : [], Features:["文本","图片","文件","音频","窗口画面","屏幕画面","键鼠输入","显示交接"],
                 Clipboard:connected,Wanted:connected ? ["接收文本"] : [],Sharing:connected ? ["接收文本":"test"] : [:], PairPlacement:page == 1 ? "left" : "", InputRequests:true, InputAvailable:connected, ExtendedInput:connected, WindowsKey:connected, InputWanted:connected && page < 4, InputSession:connected && page < 4 ? "sample" : "",Edge:page == 3 ? "right" : "")
-            let view = NSHostingView(rootView: Home(store:store, d:data).background(Color(nsColor:.windowBackgroundColor)).environment(\.colorScheme,dark ? .dark : .light))
+            data.Monitors=desk.Source
+            if page>=7 {
+                data.Modern=true
+                data.CanCrossMac=true
+                data.Board=desk
+                data.InputWanted=true
+                data.Edge="right"
+                data.InputSession="sample"
+            }
+            if page>=9 && page<=12 {
+                data.ReverseRequest="trial"
+                data.ReverseToken=page.isMultiple(of:2) ? "session":""
+                data.MacEdge=page>=11
+                data.OnMac=false
+                data.InputWanted=false
+                data.InputSession=""
+                data.Edge=""
+            }
+            if page==7 || page==8 || page>=13 {
+                data.CanShare=true
+                data.Shared=true
+                data.Peers[0].AutoReverse=true
+                data.Peers[0].AutoInput=true
+                data.Across=page==8
+            }
+            if page>=13 {
+                data.CanFit=true
+                data.LastStop="12-20 00:59:11  本机停止了键鼠共享"
+                if page != 13 {
+                    data.Board?.FitSide="right"
+                    data.Board?.Projected=[MonitorRect(Key:"c",X:1280,Y:-800,W:1080,H:1600),
+                        MonitorRect(Key:"d",X:2360,Y:-800,W:1800,H:1029)]
+                }
+            }
+            let view = NSHostingView(rootView: Home(store:store, d:data, showPreferencesInitially:page==13 || page==14).background(Color(nsColor:.windowBackgroundColor)).environment(\.colorScheme,dark ? .dark : .light))
             window.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
             window.contentView = view
             window.setContentSize(rect.size)

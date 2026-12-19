@@ -19,7 +19,10 @@ public sealed partial class Link
 
     void ResetSharing()
     {
+        ResetShared(); canShare=false;
         EndInput();
+        ClearDesk();
+        StopReverse(); reverseAvailable=canCrossMac=restoreReverse=false; lastReady=""; declined="";
         request = requestedEdge = answer = "";
         inputRequests = inputAvailable = extendedInput = windowsKey = false;
         wanted.Clear();
@@ -55,7 +58,9 @@ public sealed partial class Link
 
     record Offer(Dictionary<string,string> Wants, long Clock, string Direction, string Key, int Length, string? R, string? N, string? E, int W, int H, int V = 0,
         [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
-        string? Answer = null);
+        string? Answer = null,
+        [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)]
+        bool B=false);
 
     // Keep four simultaneous clipboard grants plus the input reply inside the 512-byte header.
     static readonly JsonSerializerOptions OfferJson = new() {
@@ -70,10 +75,11 @@ public sealed partial class Link
         lock (gate)
         {
             if (active != client) return;
+            PrepareDesk();
             sent = queued;
             queued = null;
             var size = intent != "" ? sink?.Desktop?.Invoke() ?? default : default;
-            local = new(new(wanted), clock, sent?.Direction ?? "", sent?.Session ?? "", sent?.Data.Length ?? 0, role, intent, edge, size.Width, size.Height, 4, answer == "" ? null : answer);
+            local = new(new(wanted), clock, sent?.Direction ?? "", sent?.Session ?? "", sent?.Data.Length ?? 0, role, intent, edge, size.Width, size.Height, role=="" ? 5 : 10, answer == "" || Offering ? null : answer, Offering);
         }
         var header = await wire.Exchange(JsonSerializer.Serialize(local,OfferJson), ct);
         var remote = JsonSerializer.Deserialize<Offer>(header) ?? throw new InvalidDataException();
@@ -82,7 +88,36 @@ public sealed partial class Link
             remote.Length < 0 || remote.Length > 0 && (remote.Direction is not ("发送文本" or "发送图片")
                 || remote.Length > Limit(remote.Direction))) throw new InvalidDataException();
 
-        await InputRound(client,wire,local,remote,ct);
+        lock (gate)
+        {
+            if (active!=client) return;
+            if (modern && remote.V<5) throw new InvalidDataException();
+            if (!modern && remote.V>=5)
+            {
+                modern=dirty=restore=true;
+                Publish();
+            }
+        }
+        bool compatible=local.V>=9 && remote.V>=9 && (local.R,remote.R) is ("S1","R1") or ("R1","S1");
+        lock(gate)
+        {
+            if(client!=active) return;
+            if(canShare && !compatible) throw new InvalidDataException();
+            if(compatible && !canShare) { canFit=remote.V>=10; canShare=true; Publish(); }
+        }
+        if(compatible && (local.B || remote.B))
+            await SharedRound(client,wire,local,remote,ct);
+        else
+        {
+            await InputRound(client,wire,local,remote,ct);
+            if (local.V>=6 && remote.V>=6 && (local.R,remote.R) is ("S1","R1") or ("R1","S1"))
+            {
+                // A negotiated forward session already exchanged its input frame.
+                if (string.IsNullOrEmpty(local.N) || string.IsNullOrEmpty(remote.N))
+                    await ReverseRound(client,wire,remote.V,ct);
+            }
+            else if (reverseAvailable) throw new InvalidDataException();
+        }
         string receive = remote.Length > 0 ? Other(remote.Direction) : "";
         bool accept;
         lock (gate)
@@ -100,6 +135,8 @@ public sealed partial class Link
                 {
                     if (key == previous) continue;
                     Pause(direction);
+                    if (modern && Current.Sync?.Contains(direction)==true)
+                        wanted[direction]=Guid.NewGuid().ToString("N");
                     status = "对端已停止" + direction;
                     changed = true;
                 }

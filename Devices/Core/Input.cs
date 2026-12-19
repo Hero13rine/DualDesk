@@ -136,6 +136,8 @@ public sealed partial class Link
                     status = next == "" ? "对方已取消键鼠请求" : "收到键鼠共享请求";
                     request = next;
                     requestedEdge = next == "" ? "" : side;
+                    if (modern && request!="" && (requestedEdge=="" ? Current.PadTrusted : !Mutual && desk!=null && Current.AutoInput) &&
+                        Current.Grants?.Contains(ReceiveInput)==true && !releasePending) AnswerInput();
                     changed = true;
                 }
             }

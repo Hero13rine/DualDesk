@@ -71,12 +71,13 @@ final class LocalCursor {
         self.configure = configure ?? BackgroundCursor.set
     }
 
-    func hide() -> Bool {
-        guard display == nil else { return detached }
+    func hide(freeze: Bool = true) -> Bool {
+        guard display == nil else { return detached == freeze }
         background = configure(true)
         let id = CGMainDisplayID()
         guard change(id,true) == .success else { restore(); return false }
         display = id
+        if !freeze { return true }
         // Freeze in the same callback as the hide. Re-link only on return.
         detached = associate(false) == .success
         if !detached { restore() }
@@ -89,6 +90,62 @@ final class LocalCursor {
         if detached { detached = associate(true) != .success }
         guard display == nil else { return }
         if background { background = !configure(false) }
+    }
+    deinit { restore() }
+}
+
+// A receiving Mac must still respond to its own trackpad after Windows takes
+// the pointer back. Never detach the local hardware in this direction.
+final class ReturnedCursor {
+    private let cursor:LocalCursor
+    private var monitors:[Any]=[]
+    private var redraw:Task<Void,Never>?
+    private var parked:CGPoint?
+    private let observe:Bool
+    static let marker:Int64=0x444443555253
+    init(cursor:LocalCursor=LocalCursor(),observe:Bool=true) {
+        self.cursor=cursor
+        self.observe=observe
+    }
+
+    func park(at point:CGPoint, on display:CGRect) {
+        guard parked==nil else { return }
+        if observe {
+            let mask:NSEvent.EventTypeMask=[.mouseMoved,.leftMouseDown,.rightMouseDown,.otherMouseDown,
+                                            .leftMouseDragged,.rightMouseDragged,.otherMouseDragged,.scrollWheel]
+            if let global=NSEvent.addGlobalMonitorForEvents(matching:mask,handler:{ [weak self] e in
+                self?.activity(e.cgEvent?.getIntegerValueField(.eventSourceUserData))
+            }) { monitors.append(global) }
+            if let local=NSEvent.addLocalMonitorForEvents(matching:mask,handler:{ [weak self] e in
+                self?.activity(e.cgEvent?.getIntegerValueField(.eventSourceUserData))
+                return e
+            }) { monitors.append(local) }
+            guard monitors.count==2 else { restore(); return }
+        }
+        guard cursor.hide(freeze:false) else { restore(); return }
+        parked=point
+        if observe { redraw=CursorRedraw.schedule(on:display) }
+    }
+
+    func activity(_ marker:Int64?) {
+        if marker != Self.marker { restore() }
+    }
+
+    func pulse() {
+        guard let parked else { cursor.restore(); return }
+        // Fallback if AppKit missed motion, e.g. during a Space transition.
+        if let p=CGEvent(source:nil)?.location, abs(p.x-parked.x)>1 || abs(p.y-parked.y)>1 {
+            restore()
+        }
+    }
+
+    func restore() {
+        parked=nil
+        redraw?.cancel()
+        redraw=nil
+        for monitor in monitors { NSEvent.removeMonitor(monitor) }
+        monitors.removeAll()
+        cursor.restore()
     }
     deinit { restore() }
 }

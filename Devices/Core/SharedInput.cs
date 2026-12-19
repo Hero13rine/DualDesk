@@ -1,0 +1,124 @@
+using System.Net.Sockets;
+using System.Text.Json;
+
+namespace Devices;
+
+public sealed partial class Link
+{
+    // V9 peers exchange the same frame. Ownership lasts from enter to leave,
+    // independent of the TLS initiator and of the native input adapter.
+    record SharedFrame(string Layout,string Nonce,string Token,Stroke[] Events);
+    bool canShare;
+    string nonce="", sharedToken="", owner="";
+    long sharedPulse, sharedContact;
+    readonly List<Stroke> outgoing=new();
+    bool Mutual => online!="" && Current.AutoInput && Current.AutoReverse;
+    bool Offering => canShare && Mutual && desk!=null && !releasePending && suspended.Count==0 &&
+        intent=="" && request=="" && reverseRequest=="" &&
+        Current.Grants?.Contains(SendInput)==true && Current.Grants.Contains(ReceiveInput);
+    void ResetShared()
+    {
+        nonce="";
+        if(sharedToken=="") return;
+        sharedToken=owner="";
+        outgoing.Clear();
+        releasePending=sink?.Release()==false;
+    }
+    void SetShared(bool enabled)
+    {
+        ResetShared();
+        EndInput();
+        StopReverse();
+        if(enabled) Grant(Current,[SendInput,ReceiveInput]);
+        Replace(Current with { AutoInput=enabled,AutoReverse=enabled });
+        restoreReverse=false;
+        dirty=true;
+        status=enabled ? "等待另一台电脑开启键鼠共享" : "键鼠共享已关闭";
+    }
+    void SharedCommand(Command cmd)
+    {
+        if(sharedToken=="" || cmd.Id!=sharedToken || cmd.Action!=(role=="S1" ? "input":"macInput")) return;
+        if(cmd.Value=="pulse") { sharedPulse=Now; return; }
+        if(cmd.Value.Split(',') is [var kind,var x,var y] && int.TryParse(x,out int a) && int.TryParse(y,out int b)
+            && new Stroke(kind,a,b) is {Valid:true} s && outgoing.Count<128 && (owner=="" || owner==role))
+        {
+            if(kind=="move" && outgoing.Count>0 && outgoing[^1].Kind=="move") outgoing[^1]=s;
+            else outgoing.Add(s);
+            if(inputReady.CurrentCount==0) inputReady.Release();
+            return;
+        }
+        NoteStop(owner!="" && owner!=role ? "双方同时触边，已交还本机" : "键鼠事件异常或积压");
+        ResetShared();
+        Publish();
+    }
+    static bool AcceptSequence(Stroke[] events,string source,ref string activeSource)
+    {
+        foreach(var s in events)
+        {
+            if(!s.Valid) return false;
+            if(s.Kind=="enter" && activeSource=="") activeSource=source;
+            else if(s.Kind=="leave" && activeSource==source) activeSource="";
+            else if(activeSource!=source || s.Kind is "leave" or "enter" || source=="R1" && !ReverseValid(s)) return false;
+        }
+        return true;
+    }
+    async Task SharedRound(TcpClient client,Wire wire,Offer local,Offer remote,CancellationToken ct)
+    {
+        SharedFrame packet;
+        lock(gate)
+        {
+            if(active!=client) return;
+            if(intent!="" || request!="" || reverseRequest!="") { EndInput(); StopReverse(); Publish(); }
+            if(!local.B || !remote.B)
+            {
+                if(sharedToken!="") { NoteStop("对端暂停了键鼠共享"); ResetShared(); Publish(); }
+                return;
+            }
+            if(!Offering) { ResetShared(); Publish(); }
+            if(nonce=="") nonce=Guid.NewGuid().ToString("N");
+            packet=new(Offering ? LayoutId : "",nonce,sharedToken,outgoing.ToArray());
+            outgoing.Clear();
+        }
+        var raw=await wire.Exchange(JsonSerializer.Serialize(packet),ct,8192);
+        var other=JsonSerializer.Deserialize<SharedFrame>(raw);
+        if(other?.Events==null || other.Events.Length>128 || !Guid.TryParseExact(other.Nonce,"N",out _))
+            throw new InvalidDataException();
+        lock(gate)
+        {
+            if(active!=client || nonce!=packet.Nonce || !Offering) return;
+            string key=role=="S1" ? nonce+other.Nonce : other.Nonce+nonce;
+            if(other.Layout!=LayoutId || packet.Layout!=LayoutId)
+            {
+                if(sharedToken!="") { ResetShared(); Publish(); }
+                return;
+            }
+            if(sharedToken!=key)
+            {
+                ResetShared();
+                if(releasePending) { Publish(); return; }
+                nonce=packet.Nonce;
+                sharedToken=key;
+                sharedPulse=sharedContact=Now;
+                status="键鼠共享就绪";
+                Publish();
+                return;
+            }
+            sharedContact=Now;
+            var next=owner;
+            // Contending attempts cancel both before clicks or keys reach either desktop.
+            if(other.Token!=key || packet.Events.Length!=0 && other.Events.Length!=0 ||
+               !AcceptSequence(packet.Events,role,ref next) || !AcceptSequence(other.Events,remote.R!,ref next))
+            {
+                NoteStop(packet.Events.Length!=0 && other.Events.Length!=0 ? "双方同时触边，已交还本机" : "键鼠会话或输入顺序变化，已释放");
+                ResetShared(); Publish(); return;
+            }
+            if(next!=owner) { owner=next; Publish(); }
+            if(role=="S1") ReverseReceived?.Invoke(new(key,other.Events));
+            else foreach(var s in other.Events)
+            {
+                if(s.Kind is "enter" or "leave" ? sink!.Release() : sink!.Apply(s)) continue;
+                NoteStop("系统无法执行键鼠输入"); ResetShared(); Publish(); break;
+            }
+        }
+    }
+}

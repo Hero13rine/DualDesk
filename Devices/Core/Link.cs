@@ -7,15 +7,17 @@ using System.Text.Json;
 namespace Devices;
 
 public sealed record Peer(string Id, string Name, string Address, string Epoch,
-    string Alias = "", string[]? Grants = null, string Placement = "");
+    string Alias = "", string[]? Grants = null, string Placement = "", bool AutoInput = false, string[]? Sync = null,
+    Dictionary<string,Offset>? Layouts = null, Desk? LastDesk = null, bool AutoReverse=false, bool PadTrusted=false, Dictionary<string,string>? Fitted=null);
 public sealed record Registry(string Selected, Peer[] Peers);
 public sealed record Candidate(string Name, string Address);
 public sealed record Command(string Action, string Value = "", string Id = "", byte[]? Data = null);
 public sealed record Snapshot(string Name, string Id, string[] Addresses, string Status,
     string Online, int Remaining, Candidate[] Candidates, string Code, string Pending,
     string Ticket, string Selected, PeerView[] Peers, string[] Features, bool Clipboard, string[] Wanted, Dictionary<string,string> Sharing, bool InputAvailable, bool InputWanted, string InputSession, string Edge, int DesktopWidth, int DesktopHeight, bool Across, bool ExtendedInput, bool WindowsKey,
-    bool InputRequests, string InputRequest, string RequestedEdge, string PairPlacement, bool Confirmed);
-public sealed record PeerView(string Id, string Name, string Address, string Alias, string[] Grants, string Placement);
+    bool InputRequests, string InputRequest, string RequestedEdge, string PairPlacement, bool Confirmed,
+    bool Modern, Desk? Board, MonitorRect[] Monitors, int Flash, bool ReverseAvailable, string ReverseRequest, string ReverseToken, bool CanCrossMac, bool MacEdge, bool OnMac, bool CanShare=false, bool Shared=false, bool CanFit=false, string LastStop="");
+public sealed record PeerView(string Id, string Name, string Address, string Alias, string[] Grants, string Placement, bool AutoInput, string[] Sync, Desk? LastDesk, bool AutoReverse=false, bool PadTrusted=false);
 
 public sealed partial class Link : IDisposable
 {
@@ -28,7 +30,7 @@ public sealed partial class Link : IDisposable
     readonly string file;
     readonly string name;
     readonly string id;
-    readonly string[] addresses;
+    string[] addresses;
     readonly X509Certificate2 cert;
     readonly IPAddress bind;
     readonly TcpListener listener;
@@ -63,11 +65,7 @@ public sealed partial class Link : IDisposable
         windowMs = discoveryMs;
         bind = local ?? IPAddress.Any;
         name = Clean(label ?? Environment.MachineName);
-        addresses = local != null ? [local.ToString()] : System.Net.NetworkInformation.NetworkInterface.GetAllNetworkInterfaces()
-            .Where(n => n.OperationalStatus == System.Net.NetworkInformation.OperationalStatus.Up)
-            .SelectMany(n => n.GetIPProperties().UnicastAddresses).Select(a => a.Address)
-            .Where(a => a.AddressFamily == AddressFamily.InterNetwork && !IPAddress.IsLoopback(a))
-            .Select(a => a.ToString()).ToArray();
+        addresses = local != null ? [local.ToString()] : ActiveAddresses();
         Directory.CreateDirectory(dir);
         if (!OperatingSystem.IsWindows()) File.SetUnixFileMode(dir, (UnixFileMode)448);
         file = Path.Combine(dir, "devices.json");
@@ -89,7 +87,14 @@ public sealed partial class Link : IDisposable
         _ = Accept();
         _ = Tick();
         if (role != "") _ = WatchInput();
+        if (bind==IPAddress.Any && port==Port) _ = Locate();
     }
+
+    static string[] ActiveAddresses() => System.Net.NetworkInformation.NetworkInterface.GetAllNetworkInterfaces()
+            .Where(n => n.OperationalStatus == System.Net.NetworkInformation.OperationalStatus.Up)
+            .SelectMany(n => n.GetIPProperties().UnicastAddresses).Select(a => a.Address)
+            .Where(a => a.AddressFamily == AddressFamily.InterNetwork && !IPAddress.IsLoopback(a))
+            .Select(a => a.ToString()).ToArray();
 
     void Save(Registry value)
     {
@@ -100,16 +105,28 @@ public sealed partial class Link : IDisposable
 
     public Snapshot View()
     {
-        lock (gate) return new(name, id, addresses, releasePending ? "输入释放失败，正在重试，请检查本机键鼠" : status, online,
-            adding == null ? 0 : Math.Max(1, (int)((expires - Now + 999) / 1000)),
-            found.Values.ToArray(), code, pending, ticket, registry.Selected,
-            registry.Peers.Select(p => new PeerView(p.Id,p.Name,p.Address,p.Alias,p.Grants ?? [],IsSide(p.Placement) ? p.Placement : "")).ToArray(), Features, clipboard, wanted.Keys.ToArray(), new(sharing), inputAvailable, intent != "", session, edge, width, height, across, extendedInput, windowsKey,
-            inputRequests, request, requestedEdge, pairPlacement, confirmation?.Task.IsCompletedSuccessfully == true);
+        lock (gate)
+        {
+            bool live=sharedToken!="";
+            var screens=live ? desk!.Target : [];
+            return new(name, id, addresses, releasePending ? "输入释放失败，正在重试，请检查本机键鼠" : status, online,
+                adding == null ? 0 : Math.Max(1, (int)((expires - Now + 999) / 1000)),
+                found.Values.ToArray(), code, pending, ticket, registry.Selected,
+                registry.Peers.Select(p => new PeerView(p.Id,p.Name,p.Address,p.Alias,p.Grants ?? [],IsSide(p.Placement) ? p.Placement : "",p.AutoInput,p.Sync ?? [],p.LastDesk,p.AutoReverse,p.PadTrusted)).ToArray(), Features, clipboard, wanted.Keys.ToArray(), new(sharing), inputAvailable, live || intent != "", live ? sharedToken : session, live ? "shared" : edge,
+                live ? screens.Max(r=>r.Right)-screens.Min(r=>r.X) : width, live ? screens.Max(r=>r.Bottom)-screens.Min(r=>r.Y) : height,
+                live ? owner=="S1" : across, extendedInput, windowsKey,
+                inputRequests, request, requestedEdge, pairPlacement, confirmation?.Task.IsCompletedSuccessfully == true,modern,desk,monitors,flash,reverseAvailable,live ? sharedToken : reverseRequest,
+                live ? sharedToken : reverseToken,canCrossMac,live || macEdge,live ? owner=="R1" : onMac,canShare,live,canFit,lastStop);
+        }
     }
 
+    // Local, in-memory diagnostic only. Never include peer data or input payloads.
+    string lastStop="";
+    void NoteStop(string reason) => lastStop=DateTime.Now.ToString("MM-dd HH:mm:ss")+"  "+reason;
     void Publish() => Changed?.Invoke(View());
     void EndAdd()
     {
+        pairInput=pairReverse=pairText=false;
         adding?.Cancel();
         adding = null;
         found.Clear();
@@ -120,6 +137,8 @@ public sealed partial class Link : IDisposable
 
     void Stop()
     {
+        foundAddress=null;
+        waitForHint=false;
         ResetSharing();
         dial?.Cancel();
         dial = null;
@@ -138,14 +157,63 @@ public sealed partial class Link : IDisposable
             var peer = registry.Peers.FirstOrDefault(p => p.Id == cmd.Id);
             try
             {
+                if (suspended.Count>0 && cmd.Action is not ("resume" or "suspend" or "screens" or "stop" or "forget" or "deny")) return;
+                if (reverseRequest!="" && cmd.Action is "enableInput" or "always" or "startInput" or "startEdge" or "acceptInput") return;
+                if(sharedToken!="" && cmd.Action is "input" or "macInput") { SharedCommand(cmd); return; }
+                if(Mutual && cmd.Action is "always" or "rememberMac" or "requestMacEdge" or "startEdge" or "enableInput" or "requestMac") return;
                 switch (cmd.Action)
                 {
+                    case "shareKeys" when canShare && online!="" && cmd.Id==online && desk!=null && !releasePending:
+                        SetShared(true);
+                        break;
+                    case "captureLost" when sharedToken!="" && cmd.Value==sharedToken && cmd.Id==online:
+                        NoteStop(cmd.Data is [2] ? "Windows 指针离开捕获位置，已交还本机" : "Windows 输入捕获中断，已交还本机");
+                        ResetShared();
+                        status="已释放键鼠，等待重新跨屏";
+                        break;
+                    case "stopKeys" when online!="" && cmd.Id==online:
+                    case "endInput" when Mutual && (cmd.Id=="" || cmd.Id==sharedToken):
+                    case "stopMac" when sharedToken!="" && cmd.Value==sharedToken && cmd.Id==online:
+                        NoteStop(cmd.Action switch {
+                            "stopKeys"=>"本机关闭了键鼠共享",
+                            "stopMac" when cmd.Data is [1]=>"Windows 使用紧急停止",
+                            "stopMac"=>"本机无法继续接管键鼠",
+                            _=>"本机停止了键鼠共享"
+                        });
+                        SetShared(false);
+                        break;
+                    case "rememberMac" or "trustMac" or "disableMac" or "requestMacEdge" or "requestMac" or "allowMac" or "stopMac":
+                        ReverseCommand(cmd);
+                        break;
+                    case "macInput":
+                        QueueReverse(cmd);
+                        return;
+                    case "suspend":
+                        if (suspended.Add(cmd.Value))
+                        {
+                            if(online!="") NoteStop("系统锁定、休眠或切换用户，连接已暂停");
+                            Stop();
+                            EndAdd();
+                            status="系统会话已暂停";
+                        }
+                        break;
+                    case "resume":
+                        if (suspended.Remove(cmd.Value) && suspended.Count==0)
+                        {
+                            paused=registry.Selected=="";
+                            nextTry=0;
+                            status="系统会话已恢复";
+                        }
+                        break;
+                    case "screens" or "alignment" or "arrange" or "always" or "remember" or "beside" or "identify":
+                        DeskCommand(cmd,peer);
+                        break;
                     case "add" when adding == null && online == "":
                         Stop();
+                        if (bind==IPAddress.Any) addresses=ActiveAddresses();
                         adding = new(windowMs);
                         expires = Now + windowMs;
                         status = "正在寻找附近设备，也可手动输入 IPv4 地址";
-                        _ = Discover(adding.Token);
                         break;
                     case "cancel" when adding != null && cmd.Id == ticket:
                         EndAdd();
@@ -155,14 +223,18 @@ public sealed partial class Link : IDisposable
                         if (Valid(cmd.Value)) Connect(cmd.Value, null, role == "S1" && IsSide(cmd.Id) ? cmd.Id : "");
                         else status = "请输入有效的 IPv4 地址";
                         break;
-                    case "yes" when ticket != "" && cmd.Id == ticket && Now < expires:
+                    case "yes" or "trust" or "trustReverse" or "trustBoth" when ticket != "" && cmd.Id == ticket && Now < expires:
                         if (confirmation?.TrySetResult() == true)
                         {
+                            pairInput=cmd.Action is "trust" or "trustBoth";
+                            pairReverse=cmd.Action is "trustReverse" or "trustBoth";
+                            pairText=cmd.Data is [1];
                             pairPlacement = role == "S1" && IsSide(cmd.Value) ? cmd.Value : "";
                             status = "已确认，等待对端同意";
                         }
                         break;
                     case "stop":
+                        if(online!="") NoteStop("本机主动断开连接");
                         Stop();
                         EndAdd();
                         Save(registry with { Selected = "" });
@@ -197,7 +269,7 @@ public sealed partial class Link : IDisposable
                         Replace(peer with { Placement = cmd.Value });
                         status = "已保存设备位置";
                         break;
-                    case "acceptInput" or "rejectInput" when role == "R1" && inputRequests &&
+                    case "trustPad" or "acceptInput" or "rejectInput" when role == "R1" && inputRequests &&
                         peer != null && peer.Id == online && request != "" && request == cmd.Value && intent == "":
                         if (cmd.Action == "rejectInput")
                         {
@@ -206,12 +278,10 @@ public sealed partial class Link : IDisposable
                             break;
                         }
                         if (releasePending) break;
+                        if(cmd.Action=="trustPad" && requestedEdge!="") break;
                         Grant(peer,[ReceiveInput]);
-                        answer = "+" + request;
-                        edge = requestedEdge;
-                        request = requestedEdge = "";
-                        intent = Guid.NewGuid().ToString("N");
-                        status = "已同意，正在建立键鼠会话";
+                        if(cmd.Action=="trustPad") Replace(Current with { PadTrusted=true });
+                        AnswerInput();
                         break;
                     case "enableInput" when inputAvailable && peer != null && peer.Id == online && intent == "":
                         if (role == "R1" && inputRequests) break;
@@ -228,7 +298,7 @@ public sealed partial class Link : IDisposable
                         EnqueueInput(cmd);
                         return;
                     case "endInput" when cmd.Id == "" || cmd.Id == session:
-                        EndInput();
+                        if (reverseRequest!="" || online!="" && Current.AutoReverse) DisableReverse(); else if (edge!="" || intent=="") DisableInput(); else EndInput();
                         status = "键鼠共享已停止";
                         break;
                     case "startInput" or "startEdge" when inputAvailable && peer != null && peer.Id == online && intent == "":
@@ -240,21 +310,36 @@ public sealed partial class Link : IDisposable
                             intent = Guid.NewGuid().ToString("N");
                         }
                         break;
+                    case "clipKind" when modern && peer!=null && peer.Id==online && cmd.Value is "文本" or "图片":
+                        var group=Directions.Where(d=>d.EndsWith(cmd.Value)).ToArray();
+                        var enabled=cmd.Data is [1];
+                        if (enabled) Grant(peer,group);
+                        var prefs=Current.Sync ?? [];
+                        Replace(Current with { Sync=enabled ? prefs.Union(group).ToArray() : prefs.Except(group).ToArray() });
+                        foreach(var item in group)
+                            if(enabled) wanted.TryAdd(item,Guid.NewGuid().ToString("N")); else Pause(item);
+                        status=cmd.Value+(enabled ? "同步已开启" : "同步已关闭");
+                        break;
                     case "share" when clipboard && peer != null && peer.Id == online:
                         if (Directions.Contains(cmd.Value) && peer.Grants?.Contains(cmd.Value) == true &&
                             wanted.TryAdd(cmd.Value,Guid.NewGuid().ToString("N")))
                             status = "等待对端开始" + Other(cmd.Value);
                         break;
                     case "pause" when cmd.Id == online:
+                        ForgetSync(cmd.Value);
                         Pause(cmd.Value);
                         status = "已停止" + cmd.Value;
                         break;
                     case "pauseAll":
-                        EndInput();
+                        ResetShared();
+                        DisableReverse();
+                        DisableInput();
+                        ForgetSync();
                         foreach (var d in Directions) Pause(d);
                         status = "已停止所有共享";
                         break;
                     case "pauseClipboard":
+                        ForgetSync();
                         foreach (var d in Directions) Pause(d);
                         status = "已停止剪贴板共享";
                         break;
@@ -284,7 +369,14 @@ public sealed partial class Link : IDisposable
                     case "allow" or "deny" when peer != null:
                         if (!Features.Any(f => cmd.Value == "发送" + f || cmd.Value == "接收" + f)) break;
                         var grants = peer.Grants ?? [];
-                        Replace(peer with { Grants = (cmd.Action == "allow" ?
+                        bool revokeBoth=peer.AutoInput && peer.AutoReverse && cmd.Action=="deny" && cmd.Value is SendInput or ReceiveInput;
+                        if(revokeBoth && peer.Id==online) ResetShared();
+                        Replace(peer with {
+                            PadTrusted=peer.PadTrusted && !(cmd.Action=="deny" && cmd.Value==ReceiveInput),
+                            AutoReverse=!revokeBoth && peer.AutoReverse && !(cmd.Action=="deny" && cmd.Value==ReverseGrant),
+                            AutoInput=!revokeBoth && peer.AutoInput && !(cmd.Action=="deny" && cmd.Value==InputGrant),
+                            Sync=cmd.Action=="deny" ? peer.Sync?.Except([cmd.Value]).ToArray() : peer.Sync,
+                            Grants = (cmd.Action == "allow" ?
                             grants.Union([cmd.Value]) : grants.Except([cmd.Value])).ToArray() });
                         if (peer.Id == online)
                         {
@@ -293,7 +385,8 @@ public sealed partial class Link : IDisposable
                             if (cmd.Action == "deny")
                             {
                                 Pause(cmd.Value);
-                                if (cmd.Value == (role == "S1" ? SendInput : ReceiveInput)) EndInput();
+                                if (cmd.Value == InputGrant) { EndInput(); dirty=true; }
+                                if (cmd.Value==(role=="S1" ? ReceiveInput : SendInput)) StopReverse();
                             }
                             status = "本机授权已更新";
                         }
@@ -328,6 +421,20 @@ public sealed partial class Link : IDisposable
             lock (gate)
             {
                 if (lifetime.IsCancellationRequested) return;
+                if(sharedToken!="" && (Now-sharedContact>1200 || Now-sharedPulse>1200))
+                {
+                    ResetShared();
+                    status="共享响应超时，已释放键鼠";
+                    NoteStop(Now-sharedPulse>1200 ? "本机键鼠监听超时" : "对端键鼠响应超时");
+                    Publish();
+                }
+                if (reverseRequest!="" && (reverseToken=="" ? Now-reverseStart>30000 :
+                    Now-reverseContact>1200 || role=="R1" && Now-reversePulse>1200))
+                {
+                    StopReverse();
+                    status="反向控制超时，已停止";
+                    Publish();
+                }
                 if (session != "" && Now - lastPulse > 1200)
                 {
                     status = "键鼠响应超时，已停止";
@@ -358,7 +465,10 @@ public sealed partial class Link : IDisposable
                 }
                 else if (!paused && active == null && dial == null && Now >= nextTry &&
                     registry.Peers.FirstOrDefault(p => p.Id == registry.Selected) is {} peer)
-                    Connect(peer.Address, peer);
+                {
+                    if (!waitForHint || foundAddress!=null) Connect(foundAddress ?? peer.Address,peer);
+                    foundAddress=null;
+                }
             }
         }
     }

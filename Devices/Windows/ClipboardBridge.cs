@@ -34,13 +34,21 @@ sealed class ClipboardBridge : IDisposable
 
     void Session(object sender, SessionSwitchEventArgs e)
     {
-        if (e.Reason is SessionSwitchReason.SessionLock or SessionSwitchReason.SessionLogoff
-            or SessionSwitchReason.ConsoleDisconnect or SessionSwitchReason.RemoteDisconnect)
-            link.Run(new("pauseAll"));
+        switch(e.Reason)
+        {
+            case SessionSwitchReason.SessionLock:
+            case SessionSwitchReason.SessionLogoff: link.Run(new("suspend","lock")); break;
+            case SessionSwitchReason.SessionUnlock: link.Run(new("resume","lock")); break;
+            case SessionSwitchReason.ConsoleDisconnect:
+            case SessionSwitchReason.RemoteDisconnect: link.Run(new("suspend","session")); break;
+            case SessionSwitchReason.ConsoleConnect:
+            case SessionSwitchReason.RemoteConnect: link.Run(new("resume","session")); break;
+        }
     }
     void Power(object sender, PowerModeChangedEventArgs e)
     {
-        if (e.Mode == PowerModes.Suspend) link.Run(new("pauseAll"));
+        if (e.Mode == PowerModes.Suspend) link.Run(new("suspend","sleep"));
+        if (e.Mode == PowerModes.Resume) link.Run(new("resume","sleep"));
     }
 
     void Update(Snapshot next) => dispatcher.InvokeAsync(() => {
