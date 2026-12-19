@@ -6,7 +6,11 @@
     <UseWindowsForms>true</UseWindowsForms>
     <EnableWindowsTargeting>true</EnableWindowsTargeting>
     <AssemblyName>DualDeskDevices</AssemblyName>
+    <ApplicationIcon>../../Assets/AppIcon.ico</ApplicationIcon>
     <Nullable>enable</Nullable>
   </PropertyGroup>
-  <ItemGroup><ProjectReference Include="../Core/Core.csproj"/></ItemGroup>
+  <ItemGroup>
+    <ProjectReference Include="../Core/Core.csproj"/>
+    <EmbeddedResource Include="../../Assets/AppIcon.ico" LogicalName="DualDesk.AppIcon.ico"/>
+  </ItemGroup>
 </Project>

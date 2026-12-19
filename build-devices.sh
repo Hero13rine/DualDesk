@@ -5,7 +5,8 @@ export PATH="$PWD/build/sdk:$PATH" DOTNET_CLI_TELEMETRY_OPTOUT=1
 mkdir -p build
 stage=$(mktemp -d "$PWD/build/device-stage.XXXXXX")
 app="$stage/DualDeskDevices.app"
-mkdir -p "$app/Contents/MacOS" "$app/Contents/Helpers"
+mkdir -p "$app/Contents/MacOS" "$app/Contents/Helpers" "$app/Contents/Resources"
+cp Assets/AppIcon.icns "$app/Contents/Resources/AppIcon.icns"
 dotnet publish Devices/Core -c Release -r osx-arm64 --self-contained true -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -o build/device-helper
 cp build/device-helper/DeskLink "$app/Contents/Helpers/DeskLink"
 codesign --force -s - "$app/Contents/Helpers/DeskLink"
@@ -16,6 +17,7 @@ cat > "$app/Contents/Info.plist" <<'PLIST'
 <key>CFBundleIdentifier</key><string>local.dualdesk.devices</string>
 <key>CFBundleName</key><string>DualDesk Devices</string>
 <key>CFBundleExecutable</key><string>Devices</string>
+<key>CFBundleIconFile</key><string>AppIcon</string>
 <key>CFBundlePackageType</key><string>APPL</string>
 <key>LSMinimumSystemVersion</key><string>14.0</string>
 <key>NSLocalNetworkUsageDescription</key><string>在局域网发现、配对和重连你的电脑。</string>
