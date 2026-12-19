@@ -13,7 +13,8 @@ enum ScreenEdge: String, CaseIterable {
     func boundary(_ r: CGRect) -> CGFloat {
         switch self { case .left: -r.minX; case .right: r.maxX; case .top: -r.minY; case .bottom: r.maxY }
     }
-    func entrance(_ p: CGPoint, _ d: CGPoint, displays: [CGRect], remote: CGSize) -> Crossing? {
+    func entrance(_ p: CGPoint, _ d: CGPoint, displays: [CGRect], remote: CGSize,
+                  livePosition: () -> CGPoint? = { nil }) -> Crossing? {
         let offset = horizontal ? p.y : p.x
         guard sign * (horizontal ? d.x : d.y) > 0,
               let outer = displays.map(boundary).max(),
@@ -22,6 +23,9 @@ enum ScreenEdge: String, CaseIterable {
             let along = offset - (horizontal ? r.minY : r.minX)
             let length = horizontal ? r.height : r.width
             guard along >= 4 && along < length - 4 else { continue }
+            // The event can reach the left edge while the visible pointer is
+            // still a full mouse step inside. Let that move land locally first.
+            if self == .left, let live = livePosition(), live.x > r.minX { return nil }
             return Crossing(edge:self, display:r, size:remote, depth:2, fraction:along/length)
         }
         return nil
@@ -35,6 +39,26 @@ struct Crossing {
     var depth: CGFloat
     var fraction: CGFloat
     let inset: CGFloat = 12
+    // Suppress ordinary edge moves. Only retire a system hover when we
+    // entered from outside this work area or hit its Dock/menu bar.
+    func finishSystemHover(_ event:CGEvent, from:CGPoint, reserved:NSEdgeInsets) -> Bool {
+        let visible = CGRect(x:display.minX+reserved.left,y:display.minY+reserved.top,
+                             width:display.width-reserved.left-reserved.right,
+                             height:display.height-reserved.top-reserved.bottom)
+        let p = event.location
+        if visible.contains(from) && visible.contains(p) { return false }
+        // Retiring a menu-bar hover must not pull the cursor off a side edge.
+        func adjust(_ value:CGFloat, _ low:CGFloat, _ high:CGFloat) -> CGFloat {
+            if value < low { return low + inset }
+            if value >= high { return high - inset }
+            return value
+        }
+        event.location = CGPoint(x:adjust(p.x,visible.minX,visible.maxX),
+                                 y:adjust(p.y,visible.minY,visible.maxY))
+        event.setIntegerValueField(.mouseEventDeltaX,value:0)
+        event.setIntegerValueField(.mouseEventDeltaY,value:0)
+        return true
+    }
     var position: String {
         let progress = depth / ((edge.horizontal ? size.width : size.height)-1)
         let axis = edge.sign > 0 ? progress : 1-progress
@@ -76,6 +100,38 @@ struct ReturnOrigin {
     }
 }
 
+// The UI hands the taps to one run loop for the lifetime of a sharing session.
+// Stop joins it before touching the cursor or invalidating the taps on the UI thread.
+private final class InputLoop {
+    private let finished = DispatchSemaphore(value:0)
+    private var loop: CFRunLoop!
+
+    init(_ ports:[CFMachPort], pulse:@escaping () -> Void) {
+        let ready = DispatchSemaphore(value:0)
+        let thread = Thread { [self] in
+            loop = CFRunLoopGetCurrent()
+            for port in ports {
+                CFRunLoopAddSource(loop,CFMachPortCreateRunLoopSource(nil,port,0),.defaultMode)
+            }
+            let heartbeat = Timer(timeInterval:0.2,repeats:true) { _ in pulse() }
+            RunLoop.current.add(heartbeat,forMode:.default)
+            ready.signal()
+            CFRunLoopRun()
+            heartbeat.invalidate()
+            finished.signal()
+        }
+        thread.name = "DualDesk.Input"
+        thread.qualityOfService = .userInteractive
+        thread.start()
+        ready.wait()
+    }
+    func stop() {
+        CFRunLoopPerformBlock(loop,CFRunLoopMode.defaultMode.rawValue) { CFRunLoopStop(CFRunLoopGetCurrent()) }
+        CFRunLoopWakeUp(loop)
+        finished.wait()
+    }
+}
+
 final class EdgeControl {
     private var origin: ReturnOrigin?
     var send: ((String,String,String)->Void)?
@@ -84,15 +140,18 @@ final class EdgeControl {
     private var side: ScreenEdge = .right
     private var size = CGSize.zero
     private var displays: [CGRect] = []
+    private var reserved = NSEdgeInsets()
+    private var lastLocal = CGPoint.zero
     private var crossing: Crossing?
     private var motion, controls, keyboard: CFMachPort?
-    private var timer: Timer?
+    private var inputLoop: InputLoop?
     private var modifiers = Set<Int>()
     private var pressed = Set<UInt16>()
     private var extended = false
     private var mapping = ShortcutMapping()
     private var buttons = Set<Int>()
     private let cursor = LocalCursor()
+    private var redraw: Task<Void,Never>?
     private var lastToken = ""
     deinit { stop() }
     private var lastPulse = 0.0
@@ -109,15 +168,13 @@ final class EdgeControl {
     }
     private func tap(_ types: [CGEventType], at location:CGEventTapLocation = .cgSessionEventTap) -> CFMachPort? {
         let mask = types.reduce(CGEventMask(0)) { $0 | (1 << $1.rawValue) }
-        guard let port = CGEvent.tapCreate(tap:location,place:.headInsertEventTap,
+        return CGEvent.tapCreate(tap:location,place:.headInsertEventTap,
             options:.defaultTap,eventsOfInterest:mask,callback:{ _,type,event,ref in
                 guard let ref else { return Unmanaged.passUnretained(event) }
                 let owner = Unmanaged<EdgeControl>.fromOpaque(ref).takeUnretainedValue()
-                return owner.handle(type,event) ? nil : Unmanaged.passUnretained(event)
-            },userInfo:Unmanaged.passUnretained(self).toOpaque()) else { return nil }
-        let source = CFMachPortCreateRunLoopSource(nil,port,0)
-        CFRunLoopAddSource(CFRunLoopGetMain(),source,.commonModes)
-        return port
+                let consumed = autoreleasepool { owner.handle(type,event) }
+                return consumed ? nil : Unmanaged.passUnretained(event)
+            },userInfo:Unmanaged.passUnretained(self).toOpaque())
     }
     func update(_ s: StateData) {
         guard !s.InputSession.isEmpty else { stop(); lastToken = ""; return }
@@ -131,10 +188,18 @@ final class EdgeControl {
         self.side = side
         if let problem = Self.permissionProblem(prompt:false) { cancel(problem); return }
         size = CGSize(width:s.DesktopWidth,height:s.DesktopHeight)
-        displays = NSScreen.screens.compactMap {
-            guard let id = $0.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? UInt32 else { return nil }
+        // The Dock can appear on another display while the same session runs.
+        reserved = NSEdgeInsets()
+        displays = NSScreen.screens.compactMap { screen in
+            guard let id = screen.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? UInt32 else { return nil }
+            let f = screen.frame, v = screen.visibleFrame
+            reserved.top = max(reserved.top,f.maxY-v.maxY)
+            reserved.bottom = max(reserved.bottom,v.minY-f.minY)
+            reserved.left = max(reserved.left,v.minX-f.minX)
+            reserved.right = max(reserved.right,f.maxX-v.maxX)
             return CGDisplayBounds(id)
         }
+        lastLocal = CGEvent(source:nil)?.location ?? .zero
         motion = tap([.mouseMoved])
         controls = tap([.leftMouseDown,.leftMouseUp,.rightMouseDown,.rightMouseUp,.leftMouseDragged,
                         .rightMouseDragged,.otherMouseDown,.otherMouseUp,.otherMouseDragged,
@@ -142,17 +207,18 @@ final class EdgeControl {
         // Suppress physical key events before macOS resolves local shortcuts.
         // Leave mouse handling at session level to retain accelerated coordinates.
         keyboard = tap([.keyDown,.keyUp,.flagsChanged],at:.cghidEventTap)
-        guard motion != nil, let controls, let keyboard, !displays.isEmpty, size.width >= 64, size.height >= 64 else {
+        guard let motion, let controls, let keyboard, !displays.isEmpty, size.width >= 64, size.height >= 64 else {
             cancel("无法启用跨屏，请检查辅助功能权限和屏幕布局。"); return
         }
         CGEvent.tapEnable(tap:controls,enable:false)
         CGEvent.tapEnable(tap:keyboard,enable:false)
         lastPulse = ProcessInfo.processInfo.systemUptime
-        let heartbeat = Timer(timeInterval:0.2,repeats:true) { [weak self] _ in self?.pulse() }
-        timer = heartbeat
-        RunLoop.main.add(heartbeat,forMode:.common)
+        inputLoop = InputLoop([motion,controls,keyboard]) { [weak self] in
+            autoreleasepool { self?.pulse() }
+        }
     }
     private func pulse() {
+        guard !session.isEmpty else { return }
         let now = ProcessInfo.processInfo.systemUptime
         guard now-lastPulse < 1, let motion, CGEvent.tapIsEnabled(tap:motion),
               let controls, let keyboard, crossing == nil || (CGEvent.tapIsEnabled(tap:controls) && CGEvent.tapIsEnabled(tap:keyboard)),
@@ -162,13 +228,26 @@ final class EdgeControl {
         emit("pulse")
     }
     private func emit(_ value:String) { send?("input",value,session) }
+    private func enter(_ entry:Crossing) {
+        if motion != nil && !cursor.hide() {
+            cancel("无法隐藏或固定本机指针，已停止跨屏。")
+            return
+        }
+        crossing = entry
+        emit("enter,0,0")
+        emit(entry.position)
+        if motion != nil { redraw = CursorRedraw.schedule(on:entry.display) }
+    }
     private func restore(returnEvent: CGEvent? = nil) {
+        redraw?.cancel()
+        redraw = nil
         if let keyboard { CGEvent.tapEnable(tap:keyboard,enable:false) }
         if let controls { CGEvent.tapEnable(tap:controls,enable:false) }
         if let crossing {
             // Changing only the event does not update the hardware cursor origin.
             // Synchronize both before showing the pointer, including on cancellation.
             let landing = crossing.landing
+            lastLocal = landing
             if motion != nil, CGWarpMouseCursorPosition(landing) == .success {
                 origin = ReturnOrigin(point:landing,time:DispatchTime.now().uptimeNanoseconds)
             }
@@ -185,8 +264,11 @@ final class EdgeControl {
         buttons.removeAll()
     }
     func stop() {
-        timer?.invalidate()
-        timer = nil
+        inputLoop?.stop()
+        inputLoop = nil
+        releaseInput()
+    }
+    private func releaseInput() {
         restore()
         for port in [motion,controls,keyboard].compactMap({$0}) { CFMachPortInvalidate(port) }
         origin = nil
@@ -197,7 +279,7 @@ final class EdgeControl {
     }
     private func cancel(_ message:String) {
         let token = session
-        stop()
+        releaseInput()
         report?(message)
         if !token.isEmpty { send?("endInput","",token) }
     }
@@ -226,9 +308,12 @@ final class EdgeControl {
         }
         let delta = CGPoint(x:Int(e.getIntegerValueField(.mouseEventDeltaX)),y:Int(e.getIntegerValueField(.mouseEventDeltaY)))
         guard var route = crossing else {
+            let previous = lastLocal
+            if type == .mouseMoved { lastLocal = e.location }
             guard type == .mouseMoved,
                   e.flags.intersection([.maskShift,.maskControl,.maskAlternate,.maskCommand]).isEmpty,
-                  let entry = side.entrance(e.location,delta,displays:displays,remote:size) else { return false }
+                  let entry = side.entrance(e.location,delta,displays:displays,remote:size,
+                                            livePosition:{ CGEvent(source:nil)?.location ?? previous }) else { return false }
             if let controls {
                 // A key-down handled on Mac must also finish on Mac. Only
                 // sample held state at a candidate entry, never log local keys.
@@ -238,11 +323,15 @@ final class EdgeControl {
                 CGEvent.tapEnable(tap:keyboard,enable:true)
                 CGEvent.tapEnable(tap:controls,enable:true)
                 guard CGEvent.tapIsEnabled(tap:controls), CGEvent.tapIsEnabled(tap:keyboard) else { cancel("无法接管，已停止跨屏。"); return false }
-                cursor.hide()
+                if entry.finishSystemHover(e,from:previous,reserved:reserved) {
+                    CFRunLoopPerformBlock(CFRunLoopGetCurrent(),CFRunLoopMode.defaultMode.rawValue) { [weak self] in
+                        guard let self, !self.session.isEmpty else { return }
+                        self.enter(entry)
+                    }
+                    return false
+                }
             }
-            crossing = entry
-            emit("enter,0,0")
-            emit(entry.position)
+            enter(entry)
             return true
         }
         switch type {

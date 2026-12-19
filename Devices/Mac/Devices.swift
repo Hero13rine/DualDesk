@@ -4,6 +4,7 @@ import AppKit
 struct Peer: Decodable {
     let Id, Name, Address, Alias: String
     let Grants: [String]
+    var Placement = ""
     var title: String { Alias.isEmpty ? Name : Alias }
 }
 struct Candidate: Decodable { let Name, Address: String }
@@ -19,6 +20,9 @@ struct StateData: Decodable {
     var Clipboard = false
     var Wanted: [String] = []
     var Sharing: [String:String] = [:]
+    var PairPlacement = ""
+    var Confirmed = false
+    var InputRequests = false
     var InputAvailable = false
     var ExtendedInput = false
     var WindowsKey = false
@@ -54,8 +58,12 @@ final class Store: ObservableObject {
     private var observers: [NSObjectProtocol] = []
     let helper = Process(), input = Pipe(), output = Pipe()
     init(trial: URL? = nil) {
-        edgeControl.send = { [weak self] in self?.send($0,$1,$2) }
-        edgeControl.report = { [weak self] in self?.edgeNotice = $0 }
+        // The tap already releases input on cancellation. Never wait on the UI
+        // or re-enter stop() from its own thread.
+        edgeControl.send = { [weak self] in self?.write($0,$1,$2,nil) }
+        edgeControl.report = { [weak self] message in
+            DispatchQueue.main.async { self?.edgeNotice = message }
+        }
         for event in [NSApplication.didChangeScreenParametersNotification, NSApplication.willTerminateNotification] {
             observers.append(NotificationCenter.default.addObserver(forName:event,object:nil,queue:.main) { [weak self] _ in
                 guard let self, self.data?.Edge.isEmpty == false else { return }
@@ -109,6 +117,9 @@ final class Store: ObservableObject {
             sessions.removeValue(forKey:value)
             bridge.update(sessions)
         }
+        write(action,value,id,bytes)
+    }
+    private func write(_ action:String, _ value:String, _ id:String, _ bytes:Data?) {
         writes.async { [self] in
             guard helper.isRunning else { return }
             do {
@@ -152,7 +163,6 @@ final class Store: ObservableObject {
 #endif
 
 final class Fields: ObservableObject {
-    @Published var inputMode = ""
     @Published var selection: String? = ""
     @Published var address = ""
     @Published var alias = ""
@@ -215,7 +225,7 @@ struct Home: View {
         }
         .onAppear { if !d.Online.isEmpty { fields.selection = d.Online } }
         .onChange(of: d.Online) { _, id in if !id.isEmpty { fields.selection = id } }
-        .onChange(of: fields.selection) { _,_ in fields.address = ""; fields.alias = peer?.Alias ?? "" }
+        .onChange(of: fields.selection) { _,_ in fields.address = ""; fields.alias = peer?.Alias ?? ""; store.edgeNotice = "" }
         .onChange(of: d.Remaining > 0) { _,_ in fields.address = "" }
         .onDisappear { if d.Remaining > 0 { store.send("stop") } }
     }
@@ -267,20 +277,17 @@ struct Home: View {
     @ViewBuilder var adding: some View {
         Text("剩余 \(d.Remaining) 秒").monospacedDigit()
         if !d.Code.isEmpty {
-            VStack(spacing:18) {
-                Text(d.Pending).font(.headline)
-                Text(d.Code).font(.system(size:34, weight:.medium, design:.monospaced)).tracking(4)
-                Button("两端一致，确认配对") { store.send("yes","",d.Ticket) }
-                    .buttonStyle(.borderedProminent).controlSize(.large)
-            }.frame(maxWidth:.infinity).padding(28).background(.blue.opacity(0.09),in:RoundedRectangle(cornerRadius:18))
+            PairConfirmation(d:d) { store.send("yes",$0,d.Ticket) }.id(d.Ticket)
         } else {
             Text("本机地址  " + d.Addresses.joined(separator:"  ")).textSelection(.enabled)
             Text("附近的电脑").font(.title3.bold())
             if d.Candidates.isEmpty { Text("还没发现设备。请在对方电脑上也打开添加页。").foregroundStyle(.secondary) }
-            ForEach(d.Candidates,id:\.Address) { item in
-                HStack { Text(item.Name); Text(item.Address).foregroundStyle(.secondary); Spacer()
-                    Button("配对") { store.send("pair",item.Address) }
-                }
+            if !d.Candidates.isEmpty {
+                Text("拖动附近的电脑到本机四周，或点击方位开始配对。只用剪贴板可选「仅配对」。")
+                DeviceLayout(local:d.Name,remote:"",placement:"",nearby:d.Candidates,
+                    pairOnly:{ store.send("pair",$0.Address) }) { side,item in
+                        if let item { store.send("pair",item.Address,side.rawValue) }
+                    }.id(d.Candidates.map(\.Address))
             }
             DisclosureGroup("手动连接") {
                 HStack { TextField("对端 IPv4 地址",text:$fields.address)
@@ -289,6 +296,57 @@ struct Home: View {
             }
         }
         Button("拒绝并取消") { store.send("cancel","",d.Ticket) }.keyboardShortcut(.cancelAction)
+    }
+
+    func keyboard(_ p: Peer) -> some View {
+        let placement = d.InputWanted ? d.Edge : p.Placement
+        let side = ScreenEdge(rawValue:placement)
+        let waiting = d.InputWanted && d.InputSession.isEmpty
+        return VStack(alignment:.leading, spacing:10) {
+            HStack {
+                Label(d.InputWanted && side == nil ? "窗口控制区" : "设备布局与键鼠",systemImage:"rectangle.connected.to.line.below").font(.title3.bold())
+                Spacer()
+                if d.InputWanted {
+                    Button(waiting ? "取消等待" : "停止键鼠共享") { store.send("endInput") }
+                } else {
+                    Button(d.InputRequests ? "请求跨屏" : "开启跨屏") {
+                        store.edgeNotice = ""
+                        if let problem = EdgeControl.permissionProblem(prompt:true) { store.edgeNotice = problem }
+                        else { store.send("enableInput",placement,p.Id) }
+                    }.buttonStyle(.borderedProminent).disabled(side == nil)
+                }
+            }
+            if !d.InputWanted {
+                Text("拖动设备或点击方位，位置自动保存。共享前请退出 Deskflow。").foregroundStyle(.secondary)
+            } else if waiting {
+                Text(d.InputRequests ? "请在 Windows 上同意本次键鼠请求。" : "请在旧版 Windows 上开启键鼠共享。")
+            }
+            if !d.InputWanted || side != nil {
+                DeviceLayout(local:d.Name,remote:p.title,placement:placement,locked:d.InputWanted) { side,_ in
+                    store.edgeNotice = ""
+                    store.send("place",side.rawValue,p.Id)
+                }
+            }
+            if let side {
+                Text("从 Mac 最" + side.title + "侧进入 Windows，沿原路返回。键盘随指针切换，按 \(d.ExtendedInput ? "Control + Option + Esc" : "Esc") 停止。关闭面板仍可跨屏。")
+            }
+            if !store.edgeNotice.isEmpty { Text(store.edgeNotice).foregroundStyle(.orange) }
+            if !d.InputWanted {
+                Button(d.InputRequests ? "请求窗口控制区" : "开启窗口控制区") {
+                    store.edgeNotice = ""
+                    store.send("enableInput","",p.Id)
+                }.help("在本窗口内操作整个 Windows 桌面，无需摆放设备。")
+                Text("两种方式都能控制整个 Windows 桌面。窗口控制区无需配置布局。").font(.caption).foregroundStyle(.secondary)
+            }
+            if !d.InputSession.isEmpty && d.Edge.isEmpty {
+                Text("请看对方屏幕操作，控制区对应整个 Windows 桌面。移出或按 Esc 停止。")
+                InputPad(store:store,session:d.InputSession,extended:d.ExtendedInput,windowsKey:d.WindowsKey).frame(height:200)
+            }
+            if d.InputWanted {
+                Text(d.WindowsKey ? "控制 Windows 时，⌘ 对应 Win，Control 对应 Ctrl，Option 对应 Alt。松开按键再跨屏。" :
+                    "接收端需更新才能使用 Win 键。Control 对应 Ctrl，⌘ 组合键暂停转发。").foregroundStyle(.secondary)
+            }
+        }.padding(16).background(.blue.opacity(0.06),in:RoundedRectangle(cornerRadius:14))
     }
 
     @ViewBuilder func settings(_ p: Peer) -> some View {
@@ -307,39 +365,7 @@ struct Home: View {
             }.padding(10)
         }
         if d.Online == p.Id && d.InputAvailable {
-            VStack(alignment:.leading,spacing:10) {
-                HStack {
-                    Label("键鼠控制",systemImage:"keyboard").font(.title3.bold())
-                    Spacer()
-                    Button(d.InputWanted ? (d.InputSession.isEmpty ? "取消等待" : "停止控制") : "开启键鼠共享") {
-                        store.edgeNotice = ""
-                        if d.InputWanted { store.send("endInput") }
-                        else if fields.inputMode.isEmpty { store.send("enableInput","",p.Id) }
-                        else if let problem = EdgeControl.permissionProblem(prompt:true) { store.edgeNotice = problem }
-                        else { store.send("enableInput",fields.inputMode,p.Id) }
-                    }
-                }
-                if !d.InputWanted {
-                    Picker("控制方式",selection:$fields.inputMode) {
-                        Text("窗口控制区").tag("")
-                        ForEach(ScreenEdge.allCases,id:\.rawValue) { side in
-                            Text("从 Mac " + side.title + "侧跨屏").tag(side.rawValue)
-                        }
-                    }
-                }
-                Text(d.WindowsKey ? "控制 Windows 时，⌘ 对应 Win，Control 对应 Ctrl，Option 对应 Alt。松开按键再跨屏。" :
-                    "接收端需更新才能使用 Win 键。Control 对应 Ctrl，⌘ 组合键暂停转发。")
-                    .foregroundStyle(.secondary)
-                if let side = ScreenEdge(rawValue:d.InputWanted ? d.Edge : fields.inputMode) {
-                    Text("请先退出 Deskflow。移到 Mac 最" + side.title + "侧进入 Windows，沿原路移回。跨屏时键盘也会切换，按 \(d.ExtendedInput ? "Control + Option + Esc" : "Esc") 停止。关闭面板后仍可跨屏。")
-                } else {
-                    Text("先暂停其他键鼠共享工具。请看对方屏幕操作，控制区对应整个 Windows 桌面。").foregroundStyle(.secondary)
-                }
-                if !store.edgeNotice.isEmpty { Text(store.edgeNotice).foregroundStyle(.orange) }
-                if !d.InputSession.isEmpty && d.Edge.isEmpty {
-                    InputPad(store:store,session:d.InputSession,extended:d.ExtendedInput,windowsKey:d.WindowsKey).frame(height:200)
-                }
-            }.padding(16).background(.blue.opacity(0.06),in:RoundedRectangle(cornerRadius:14))
+            keyboard(p).id(p.Id)
         }
         if d.Online == p.Id && d.Clipboard {
             VStack(alignment:.leading,spacing:10) {

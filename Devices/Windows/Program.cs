@@ -43,7 +43,12 @@ static class Program
             tray.ContextMenuStrip.Items.Add("停止剪贴板", null, (_,_) => link.Run(new("pauseClipboard")));
             tray.ContextMenuStrip.Items.Add("停止并断开", null, (_,_) => link.Run(new("stop")));
             tray.ContextMenuStrip.Items.Add("退出 DualDesk", null, (_,_) => app.Shutdown());
+            string pendingRequest = "";
+            tray.BalloonTipClicked += (_,_) => Restore();
             link.Changed += s => app.Dispatcher.InvokeAsync(() => {
+                if (s.InputRequest != "" && pendingRequest != s.InputRequest && !window.IsActive)
+                    tray.ShowBalloonTip(5000,"DualDesk","收到键鼠请求，打开设备中心查看并决定是否允许。",Forms.ToolTipIcon.Info);
+                pendingRequest = s.InputRequest;
                 parking.Update(s);
                 tray.Text = s.Online == "" ? "DualDesk · 未连接 · 暂无共享" : "DualDesk · 已连接 · " + Dashboard.Sharing(s);
                 window.Render(s);
@@ -66,7 +71,8 @@ sealed class Dashboard : Window
     readonly TextBlock timer = Label("");
     readonly TextBox address = new() { MinWidth = 210, MaxLength = 15 };
     readonly TextBox alias = new() { MinWidth = 210, MaxLength = 40 };
-    string selection = "", previous = "", signature = "";
+    string selection = "", previous = "", signature = "", lastRequest = "";
+    readonly ScrollViewer detail = new() { VerticalScrollBarVisibility = ScrollBarVisibility.Auto };
 
     public Dashboard(Link service)
     {
@@ -81,7 +87,8 @@ sealed class Dashboard : Window
         };
         DockPanel.SetDock(rail,Dock.Left);
         root.Children.Add(rail);
-        root.Children.Add(new ScrollViewer { Content = page, VerticalScrollBarVisibility = ScrollBarVisibility.Auto });
+        detail.Content = page;
+        root.Children.Add(detail);
         Content = root;
         Closing += (_,e) => {
             if (link.View().Remaining > 0) link.Run(new("stop"));
@@ -139,14 +146,42 @@ sealed class Dashboard : Window
     public static string Sharing(Snapshot s) {
         var items = new System.Collections.Generic.List<string>();
         if (s.Wanted.Length > 0) items.Add(ClipboardStatus(s));
+        if (s.InputRequest != "") items.Add("键鼠待确认");
         if (s.InputWanted) items.Add(s.InputSession == "" ? "等待键鼠" : s.Edge == "" ? "接收键鼠" : s.Across ? "跨屏控制中" : "跨屏就绪");
         return items.Count == 0 ? "暂无共享" : string.Join("、",items);
     }
+    static UIElement LayoutPreview(string mac,string windows,string side)
+    {
+        var grid = new UniformGrid { Columns = side is "left" or "right" ? 2 : 1 };
+        Border Card(string name,string caption,bool local)
+        {
+            var label = Label(name + "\n" + caption);
+            label.TextAlignment = TextAlignment.Center;
+            label.TextWrapping = TextWrapping.NoWrap;
+            label.TextTrimming = TextTrimming.CharacterEllipsis;
+            return new Border { Child = label, Margin = new Thickness(3), Padding = new Thickness(6),
+                CornerRadius = new CornerRadius(9),
+                Background = new SolidColorBrush(Color.FromArgb(local ? (byte)42 : (byte)18,60,125,205)) };
+        }
+        var source = Card(mac,"Mac · 提供键鼠",false);
+        var target = Card(windows,"Windows · 本机",true);
+        bool first = side is "left" or "top";
+        grid.Children.Add(first ? target : source);
+        grid.Children.Add(first ? source : target);
+        return grid;
+    }
+
     public void Render(Snapshot s)
     {
         status.Text = s.Status;
         timer.Text = "剩余 " + s.Remaining + " 秒";
         if (previous != s.Online && s.Online != "") selection = s.Online;
+        if (s.InputRequest != "" && lastRequest != s.InputRequest)
+        {
+            selection = s.Online;
+            detail.ScrollToTop();
+        }
+        lastRequest = s.InputRequest;
         previous = s.Online;
         // Keep the text field and keyboard focus stable across discovery ticks.
         var next = System.Text.Json.JsonSerializer.Serialize(s with { Remaining = Math.Min(1,s.Remaining), Status = "" });
@@ -180,7 +215,9 @@ sealed class Dashboard : Window
             {
                 Add(Label(s.Pending));
                 Add(Label(s.Code,36));
-                Add(ActionButton("两端一致，确认配对", () => link.Run(new("yes","",s.Ticket)),true));
+                if (s.Confirmed) Add(Label("已确认，等待对方确认"));
+                else Add(ActionButton("两端一致，确认配对", () => link.Run(new("yes","",s.Ticket)),true));
+                Add(Label("配对后可直接使用剪贴板设置。需要跨屏时，在 Mac 摆放设备并发起请求。"));
             }
             else
             {
@@ -222,11 +259,24 @@ sealed class Dashboard : Window
         {
             if (s.InputAvailable)
             {
-                Add(Label("键鼠控制",20));
-                Add(Label("允许对方操作整个 Windows 桌面。请先暂停其他键鼠共享工具。本机按住 Esc 约一秒可停止。"));
-                var control = ActionButton(s.InputWanted ? (s.InputSession == "" ? "取消等待键鼠" : "停止键鼠共享") : "开启键鼠共享",
-                    () => link.Run(RemoteInput.Toggle(s)),s.InputWanted);
-                Add(control);
+                bool pending = s.InputRequest != "";
+                Add(Label(pending ? "键鼠共享请求" : "键鼠共享",20));
+                var side = pending ? s.RequestedEdge : s.Edge;
+                if (side != "") Add(LayoutPreview(peer.Alias == "" ? peer.Name : peer.Alias,s.Name,side));
+                if (s.InputRequests && !pending && !s.InputWanted)
+                    Add(Label("请在 Mac 上摆放设备并发起请求。你可以在这里同意或拒绝。"));
+                else
+                {
+                    Add(Label((pending && side == "" ? "窗口控制区请求。" : "") +
+                        "允许对方操作整个 Windows 桌面。请先暂停其他键鼠共享工具。本机按住 Esc 约一秒可停止。"));
+                    if (pending) Add(Label("同意会保存接收许可。下次控制仍需你确认。"));
+                    var title = pending ? "同意本次控制" : s.InputWanted ?
+                        (s.InputSession == "" ? "取消等待键鼠" : "停止键鼠共享") : "开启键鼠共享";
+                    var control = ActionButton(title, () => link.Run(RemoteInput.Toggle(s)),pending || s.InputWanted);
+                    if (pending)
+                        Add(Row(control,ActionButton("拒绝",()=>link.Run(new("rejectInput",s.InputRequest,id)))));
+                    else Add(control);
+                }
             }
             Add(Label("剪贴板",20));
             Add(Label(ClipboardStatus(s)));

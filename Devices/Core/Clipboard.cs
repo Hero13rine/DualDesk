@@ -20,7 +20,8 @@ public sealed partial class Link
     void ResetSharing()
     {
         EndInput();
-        inputAvailable = extendedInput = windowsKey = false;
+        request = requestedEdge = answer = "";
+        inputRequests = inputAvailable = extendedInput = windowsKey = false;
         wanted.Clear();
         sharing.Clear();
         queued = null;
@@ -52,7 +53,15 @@ public sealed partial class Link
         else status = "已跳过不支持的格式或超限内容";
     }
 
-    record Offer(Dictionary<string,string> Wants, long Clock, string Direction, string Key, int Length, string? R, string? N, string? E, int W, int H, int V = 0);
+    record Offer(Dictionary<string,string> Wants, long Clock, string Direction, string Key, int Length, string? R, string? N, string? E, int W, int H, int V = 0,
+        [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+        string? Answer = null);
+
+    // Keep four simultaneous clipboard grants plus the input reply inside the 512-byte header.
+    static readonly JsonSerializerOptions OfferJson = new() {
+        Encoder = System.Text.Encodings.Web.JavaScriptEncoder.Create(
+            System.Text.Unicode.UnicodeRanges.BasicLatin, System.Text.Unicode.UnicodeRanges.CjkUnifiedIdeographs)
+    };
 
     async Task ShareRound(TcpClient client, Wire wire, CancellationToken ct)
     {
@@ -64,9 +73,9 @@ public sealed partial class Link
             sent = queued;
             queued = null;
             var size = intent != "" ? sink?.Desktop?.Invoke() ?? default : default;
-            local = new(new(wanted), clock, sent?.Direction ?? "", sent?.Session ?? "", sent?.Data.Length ?? 0, role, intent, edge, size.Width, size.Height, 3);
+            local = new(new(wanted), clock, sent?.Direction ?? "", sent?.Session ?? "", sent?.Data.Length ?? 0, role, intent, edge, size.Width, size.Height, 4, answer == "" ? null : answer);
         }
-        var header = await wire.Exchange(JsonSerializer.Serialize(local), ct);
+        var header = await wire.Exchange(JsonSerializer.Serialize(local,OfferJson), ct);
         var remote = JsonSerializer.Deserialize<Offer>(header) ?? throw new InvalidDataException();
         if (remote.Wants == null || remote.Wants.Any(p => !Directions.Contains(p.Key) ||
             !Guid.TryParseExact(p.Value, "N", out _)) || remote.Clock is < 0 or > long.MaxValue/2 ||

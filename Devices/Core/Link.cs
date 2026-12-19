@@ -7,14 +7,15 @@ using System.Text.Json;
 namespace Devices;
 
 public sealed record Peer(string Id, string Name, string Address, string Epoch,
-    string Alias = "", string[]? Grants = null);
+    string Alias = "", string[]? Grants = null, string Placement = "");
 public sealed record Registry(string Selected, Peer[] Peers);
 public sealed record Candidate(string Name, string Address);
 public sealed record Command(string Action, string Value = "", string Id = "", byte[]? Data = null);
 public sealed record Snapshot(string Name, string Id, string[] Addresses, string Status,
     string Online, int Remaining, Candidate[] Candidates, string Code, string Pending,
-    string Ticket, string Selected, PeerView[] Peers, string[] Features, bool Clipboard, string[] Wanted, Dictionary<string,string> Sharing, bool InputAvailable, bool InputWanted, string InputSession, string Edge, int DesktopWidth, int DesktopHeight, bool Across, bool ExtendedInput, bool WindowsKey);
-public sealed record PeerView(string Id, string Name, string Address, string Alias, string[] Grants);
+    string Ticket, string Selected, PeerView[] Peers, string[] Features, bool Clipboard, string[] Wanted, Dictionary<string,string> Sharing, bool InputAvailable, bool InputWanted, string InputSession, string Edge, int DesktopWidth, int DesktopHeight, bool Across, bool ExtendedInput, bool WindowsKey,
+    bool InputRequests, string InputRequest, string RequestedEdge, string PairPlacement, bool Confirmed);
+public sealed record PeerView(string Id, string Name, string Address, string Alias, string[] Grants, string Placement);
 
 public sealed partial class Link : IDisposable
 {
@@ -42,6 +43,8 @@ public sealed partial class Link : IDisposable
     long revision;
     string code = "", pending = "", ticket = "", online = "";
     TaskCompletionSource? confirmation;
+    string pairPlacement = "";
+    static bool IsSide(string? side) => side is "left" or "right" or "top" or "bottom";
     TcpClient? active;
     CancellationTokenSource? dial;
     bool paused;
@@ -100,7 +103,8 @@ public sealed partial class Link : IDisposable
         lock (gate) return new(name, id, addresses, releasePending ? "输入释放失败，正在重试，请检查本机键鼠" : status, online,
             adding == null ? 0 : Math.Max(1, (int)((expires - Now + 999) / 1000)),
             found.Values.ToArray(), code, pending, ticket, registry.Selected,
-            registry.Peers.Select(p => new PeerView(p.Id,p.Name,p.Address,p.Alias,p.Grants ?? [])).ToArray(), Features, clipboard, wanted.Keys.ToArray(), new(sharing), inputAvailable, intent != "", session, edge, width, height, across, extendedInput, windowsKey);
+            registry.Peers.Select(p => new PeerView(p.Id,p.Name,p.Address,p.Alias,p.Grants ?? [],IsSide(p.Placement) ? p.Placement : "")).ToArray(), Features, clipboard, wanted.Keys.ToArray(), new(sharing), inputAvailable, intent != "", session, edge, width, height, across, extendedInput, windowsKey,
+            inputRequests, request, requestedEdge, pairPlacement, confirmation?.Task.IsCompletedSuccessfully == true);
     }
 
     void Publish() => Changed?.Invoke(View());
@@ -111,7 +115,7 @@ public sealed partial class Link : IDisposable
         found.Clear();
         confirmation?.TrySetCanceled();
         confirmation = null;
-        pending = code = ticket = "";
+        pending = code = ticket = pairPlacement = "";
     }
 
     void Stop()
@@ -148,11 +152,15 @@ public sealed partial class Link : IDisposable
                         status = "已取消配对";
                         break;
                     case "pair" when adding != null && ticket == "":
-                        if (Valid(cmd.Value)) Connect(cmd.Value, null);
+                        if (Valid(cmd.Value)) Connect(cmd.Value, null, role == "S1" && IsSide(cmd.Id) ? cmd.Id : "");
                         else status = "请输入有效的 IPv4 地址";
                         break;
                     case "yes" when ticket != "" && cmd.Id == ticket && Now < expires:
-                        if (confirmation?.TrySetResult() == true) status = "已确认，等待对端同意";
+                        if (confirmation?.TrySetResult() == true)
+                        {
+                            pairPlacement = role == "S1" && IsSide(cmd.Value) ? cmd.Value : "";
+                            status = "已确认，等待对端同意";
+                        }
                         break;
                     case "stop":
                         Stop();
@@ -184,19 +192,47 @@ public sealed partial class Link : IDisposable
                         foreach (var direction in directions) wanted.TryAdd(direction,Guid.NewGuid().ToString("N"));
                         status = "已开启双向同步，等待对方开启对应项目";
                         break;
+                    case "place" when role == "S1" && peer != null && IsSide(cmd.Value):
+                        if (peer.Id == online && intent != "") { status = "请先停止键鼠，再调整布局"; break; }
+                        Replace(peer with { Placement = cmd.Value });
+                        status = "已保存设备位置";
+                        break;
+                    case "acceptInput" or "rejectInput" when role == "R1" && inputRequests &&
+                        peer != null && peer.Id == online && request != "" && request == cmd.Value && intent == "":
+                        if (cmd.Action == "rejectInput")
+                        {
+                            EndInput();
+                            status = "已拒绝键鼠请求";
+                            break;
+                        }
+                        if (releasePending) break;
+                        Grant(peer,[ReceiveInput]);
+                        answer = "+" + request;
+                        edge = requestedEdge;
+                        request = requestedEdge = "";
+                        intent = Guid.NewGuid().ToString("N");
+                        status = "已同意，正在建立键鼠会话";
+                        break;
                     case "enableInput" when inputAvailable && peer != null && peer.Id == online && intent == "":
-                        if (cmd.Value != "" && (role != "S1" || cmd.Value is not ("left" or "right" or "top" or "bottom"))) break;
+                        if (role == "R1" && inputRequests) break;
+                        if (cmd.Value != "" && (role != "S1" || !IsSide(cmd.Value) || cmd.Value != peer.Placement)) break;
                         Grant(peer,[role == "S1" ? SendInput : ReceiveInput]);
-                        if (!releasePending) { edge = cmd.Value; intent = Guid.NewGuid().ToString("N"); }
+                        if (!releasePending)
+                        {
+                            edge = cmd.Value;
+                            intent = Guid.NewGuid().ToString("N");
+                            status = inputRequests ? "等待 Windows 同意键鼠请求" : "等待对方开启键鼠共享";
+                        }
                         break;
                     case "input":
                         EnqueueInput(cmd);
                         return;
                     case "endInput" when cmd.Id == "" || cmd.Id == session:
                         EndInput();
+                        status = "键鼠共享已停止";
                         break;
                     case "startInput" or "startEdge" when inputAvailable && peer != null && peer.Id == online && intent == "":
-                        if (peer.Grants?.Contains(role == "S1" ? SendInput : ReceiveInput) == true &&
+                        if (!(role == "R1" && inputRequests) && peer.Grants?.Contains(role == "S1" ? SendInput : ReceiveInput) == true &&
                             !releasePending && (cmd.Action == "startInput" ||
                                 role == "S1" && cmd.Value is "left" or "right" or "top" or "bottom"))
                         {

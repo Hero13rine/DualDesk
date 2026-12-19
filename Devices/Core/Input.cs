@@ -45,9 +45,13 @@ public sealed partial class Link
 {
     const string SendInput = "发送键鼠输入", ReceiveInput = "接收键鼠输入";
     readonly List<Stroke> strokes = new();
+    // Only the sender paces an active session. A wakeup carries no input or authority.
+    readonly SemaphoreSlim inputReady = new(0,1);
     readonly InputSink? sink;
     readonly string role;
-    bool inputAvailable, extendedInput, windowsKey;
+    bool inputAvailable, extendedInput, windowsKey, inputRequests;
+    // Receiver replies only to the nonce and placement actually displayed for approval.
+    string request = "", requestedEdge = "", answer = "";
     string intent = "", session = "";
     long lastPulse;
     bool releasePending;
@@ -68,6 +72,12 @@ public sealed partial class Link
     }
     void EndInput()
     {
+        if (inputRequests && role == "R1")
+        {
+            if (request != "") answer = "-" + request;
+            else if (answer.StartsWith('+')) answer = "-" + answer[1..];
+        }
+        request = requestedEdge = "";
         intent = session = edge = "";
         width = height = 0;
         across = false;
@@ -84,6 +94,7 @@ public sealed partial class Link
         {
             if (kind == "move" && strokes.Count > 0 && strokes[^1].Kind == kind) strokes[^1] = s;
             else strokes.Add(s);
+            if (inputReady.CurrentCount == 0) inputReady.Release();
             return;
         }
         EndInput();
@@ -96,22 +107,47 @@ public sealed partial class Link
     {
         string payload = "[]";
         bool pair = (local.R,remote.R) is ("S1","R1") or ("R1","S1");
-        bool ready = pair && Guid.TryParseExact(local.N,"N",out _) && Guid.TryParseExact(remote.N,"N",out _);
+        bool framed = pair && Guid.TryParseExact(local.N,"N",out _) && Guid.TryParseExact(remote.N,"N",out _);
+        var source = role == "S1" ? local : remote;
+        var target = role == "S1" ? remote : local;
+        var side = source.E ?? "";
+        bool requests = pair && remote.V >= 4;
+        bool ready = framed && (!requests || target.Answer == "+" + source.N && target.E == side);
         string key = role == "S1" ? local.N + remote.N : remote.N + local.N;
         lock (gate)
         {
             if (client != active) return;
             bool extended = pair && remote.V >= 2;
             bool win = pair && remote.V >= 3;
-            bool changed = inputAvailable != pair || extendedInput != extended || windowsKey != win;
+            bool changed = inputRequests != requests || inputAvailable != pair || extendedInput != extended || windowsKey != win;
+            if (pair && inputAvailable && inputRequests != requests) throw new InvalidDataException();
+            inputRequests = requests;
             windowsKey = win;
             extendedInput = extended;
             inputAvailable = pair;
+            if (requests && role == "R1" && intent == "")
+            {
+                string next = Guid.TryParseExact(remote.N,"N",out _) && (side == "" || IsSide(side))
+                    && answer != "-" + remote.N ? remote.N! : "";
+                if (next != "" && next == request && requestedEdge != side)
+                    throw new InvalidDataException();
+                if (next != request)
+                {
+                    status = next == "" ? "对方已取消键鼠请求" : "收到键鼠共享请求";
+                    request = next;
+                    requestedEdge = next == "" ? "" : side;
+                    changed = true;
+                }
+            }
+            if (requests && intent != "" && intent == local.N &&
+                (role == "S1" ? remote.Answer == "-" + intent : !ready))
+            {
+                status = role == "S1" ? (session == "" ? "对方已拒绝键鼠请求" : "对方已停止键鼠共享") : "键鼠请求已结束";
+                EndInput();
+                changed = true;
+            }
             if (intent != "" && intent == local.N)
             {
-                var source = role == "S1" ? local : remote;
-                var target = role == "S1" ? remote : local;
-                var side = source.E ?? "";
                 bool validEdge = side == "" || (side is "left" or "right" or "top" or "bottom" &&
                     target.W is >= 64 and <= 65535 && target.H is >= 64 and <= 65535);
                 if (ready && (!validEdge || session != "" && (side != edge ||
@@ -128,6 +164,7 @@ public sealed partial class Link
                 }
                 else if (ready && session == "")
                 {
+                    status = "键鼠共享已连接";
                     session = key;
                     edge = side;
                     if (edge != "") (width,height) = (target.W,target.H);
@@ -136,20 +173,22 @@ public sealed partial class Link
                 }
                 if (session != "" && role == "S1")
                 {
+                    // A move arriving during the header exchange is already in this batch.
+                    inputReady.Wait(0);
                     payload = JsonSerializer.Serialize(strokes);
                     strokes.Clear();
                 }
             }
             if (changed) Publish();
         }
-        if (!ready) return;
+        if (!framed) return;
         var incoming = await wire.Exchange(payload,ct,8192);
         var batch = JsonSerializer.Deserialize<Stroke[]>(incoming);
         if (batch == null || batch.Length > 128 || role == "S1" && batch.Length != 0)
             throw new InvalidDataException();
         lock (gate)
         {
-            if (active != client || session != key || role != "R1") return;
+            if (!ready || active != client || session != key || role != "R1") return;
             lastPulse = Now;
             foreach (var s in batch)
                 if (!ApplyInput(s))

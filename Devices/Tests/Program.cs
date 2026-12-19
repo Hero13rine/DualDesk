@@ -26,6 +26,19 @@ Console.WriteLine("PASS rejected input, unmatched up, release retry and idempote
 var root = Directory.CreateTempSubdirectory();
 try
 {
+    var legacyDir = Directory.CreateDirectory(Path.Combine(root.FullName,"legacy")).FullName;
+    File.WriteAllText(Path.Combine(legacyDir,"devices.json"),"""
+        {"Selected":"","Peers":[{"Id":"one","Name":"Same","Address":"192.0.2.1","Epoch":"a","Alias":"Laptop","Grants":["发送文本"]},
+        {"Id":"two","Name":"Same","Address":"192.0.2.2","Epoch":"b"}]}
+        """);
+    using (var loaded = new Link(legacyDir,IPAddress.Loopback,"Test",0,0,sender:true))
+    {
+        loaded.Run(new("place","top","one"));
+        var peers = loaded.View().Peers;
+        if (peers[0].Placement!="top" || peers[1].Placement!="" || peers[0].Alias!="Laptop" ||
+            !peers[0].Grants.SequenceEqual(["发送文本"])) throw new Exception("layout migration");
+        Console.WriteLine("PASS old records retain grants and isolate same-name layouts");
+    }
     using var expiry = new Link(Path.Combine(root.FullName,"expiry"), IPAddress.Loopback, "Test", 49703,49704,discoveryMs:500);
     expiry.Run(new("add"));
     using var a = new Link(Path.Combine(root.FullName,"a"), IPAddress.Loopback, "Same", 49701,49702,sender:true);
@@ -50,7 +63,7 @@ try
     {
         a.Run(new("add"));
         b.Run(new("add"));
-        a.Run(new("pair","127.0.0.1"));
+        a.Run(new("pair","127.0.0.1","left"));
         await Until(() => a.View().Code != "" && a.View().Code == b.View().Code, "mutual TLS + matching codes");
     }
     await Start();
@@ -65,10 +78,23 @@ try
     b.Run(new("yes","",b.View().Ticket));
     await Task.Delay(800);
     await Until(() => a.View().Peers.Length == 0 && b.View().Peers.Length == 0, "stale confirmation");
-    a.Run(new("yes","",a.View().Ticket));
+    if (a.View().PairPlacement != "left" || b.View().PairPlacement != "") throw new Exception("pair draft");
+    a.Run(new("yes","left",a.View().Ticket));
     await Until(() => a.View().Online == b.View().Id && b.View().Online == a.View().Id, "pair");
     var bid = b.View().Id;
     var aid = a.View().Id;
+    if (a.View().Peers.Single().Placement != "left" || a.View().InputWanted || a.View().Peers.Single().Grants.Length != 0)
+        throw new Exception("placement must not grant control");
+    foreach (string side in new[] {"top","bottom","left","right"})
+    {
+        a.Run(new("place",side,bid));
+        if (a.View().Peers.Single().Placement != side) throw new Exception("place " + side);
+    }
+    a.Run(new("place","unknown",bid));
+    using (var reopened = new Link(Path.Combine(root.FullName,"a"),IPAddress.Loopback,"Same",0,0,sender:true))
+        if (reopened.View().Peers.Single().Placement != "right" || reopened.View().InputWanted)
+            throw new Exception("persistent layout");
+    Console.WriteLine("PASS pair layout, four directions, invalid side and restart without control");
     a.Run(new("allow","接收音频",bid));
     a.Run(new("allow","发送键鼠输入",bid));
     a.Run(new("deny","发送键鼠输入",bid));
@@ -153,34 +179,71 @@ try
     await Until(()=>a.View().Sharing.Count==2 && b.View().Sharing.Count==2,"quick text only");
     b.Run(new("sync","全部",aid));
     await Until(()=>a.View().Sharing.Count==4 && b.View().Sharing.Count==4,"quick full clipboard");
+    async Task Approve()
+    {
+        await Until(()=>b.View().InputRequest != "" && b.View().RequestedEdge == a.View().Edge,"request matches placement");
+        b.Run(RemoteInput.Toggle(b.View()));
+    }
+    a.Run(new("enableInput","left",bid));
+    b.Run(new("enableInput","",aid));
+    if (a.View().InputWanted || b.View().InputWanted) throw new Exception("stale layout or blind accept");
     a.Run(new("enableInput","right",bid));
-    b.Run(RemoteInput.Toggle(b.View()));
+    await Until(()=>b.View().InputRequest != "" && !b.View().InputWanted && a.View().InputSession=="","request alone grants no control");
+    var staleApproval = RemoteInput.Toggle(b.View());
+    b.Run(new("rejectInput",b.View().InputRequest,aid));
+    await Until(()=>!a.View().InputWanted && b.View().Sharing.Count==4 && b.View().Peers.Single().Grants.All(x=>x!="接收键鼠输入"),"reject preserves clipboard without grant");
+    a.Run(new("enableInput","right",bid));
+    await Until(()=>b.View().InputRequest != "","retry request");
+    b.Run(staleApproval);
+    if (b.View().InputWanted) throw new Exception("stale approval");
+    a.Run(new("endInput"));
+    await Until(()=>b.View().InputRequest == "","withdraw pending request");
+    a.Run(new("enableInput","right",bid));
+    await Approve();
     await Until(()=>a.View().ExtendedInput && b.View().WindowsKey && a.View().WindowsKey && a.View().InputSession!="","quick edge start");
+    a.Run(new("place","bottom",bid));
+    if (a.View().Peers.Single().Placement!="right") throw new Exception("active placement changed");
+    Copy(b,"发送文本",sample);
+    await Until(()=>inboxA.Count + inboxB.Count == 6,"clipboard alongside approved input with four grants");
     foreach(var stroke in new[]{"enter,0,0","key,17,1","key,67,1","key,67,0","key,17,0","key,112,1","key,112,0",
         "button,3,1","move,500,600","horizontal,120,0","leave,0,0"})
         a.Run(new("input",stroke,a.View().InputSession));
     await Until(()=>events.Count==10 && events.Last()==new Stroke("button",3),"shortcut, function, horizontal and middle drag release");
     events.Clear();
+    var streamToken = a.View().InputSession;
+    a.Run(new("input","enter,0,0",streamToken));
+    for (int i=1; i<=900; i++)
+    {
+        if (i==451) a.Run(new("input","button,1,1",streamToken));
+        a.Run(new("input",$"move,{i},300",streamToken));
+    }
+    a.Run(new("input","leave,0,0",streamToken));
+    await Until(()=>!b.View().Across && events.LastOrDefault()==new Stroke("button",1),"burst returns and releases");
+    var burst = events.ToList();
+    var down = burst.IndexOf(new Stroke("button",1,1));
+    var positions = burst.Where(s=>s.Kind=="move").Select(s=>s.X).ToArray();
+    if (down<1 || burst[down-1]!=new Stroke("move",450,300) || burst[^2]!=new Stroke("move",900,300)
+        || !positions.SequenceEqual(positions.Distinct().Order()))
+        throw new Exception("coalescing crossed a button boundary or replayed motion");
+    events.Clear();
     a.Run(new("endInput"));
     await Until(()=>!b.View().InputWanted && b.View().Sharing.Count==4,"keyboard stop preserves clipboard");
     a.Run(new("pauseClipboard"));
     await Until(()=>b.View().Sharing.Count==0,"quick sync stop");
-    b.Run(RemoteInput.Toggle(b.View()));
-    if (!b.View().InputWanted) throw new Exception("Windows wait button");
-    b.Run(RemoteInput.Toggle(b.View()));
-    if (b.View().InputWanted) throw new Exception("Windows cancel button");
-    Console.WriteLine("PASS Windows panel starts and cancels waiting");
+    var legacy = b.View() with { InputRequests = false };
+    if (RemoteInput.Toggle(legacy).Action!="enableInput" || RemoteInput.Toggle(legacy with { InputWanted=true }).Action!="endInput")
+        throw new Exception("legacy Windows wait and cancel");
     async Task<string> StartInput()
     {
         a.Run(new("startInput","",bid));
-        b.Run(new("startInput","",aid));
+        await Approve();
         await Until(() => a.View().InputSession != "" && a.View().InputSession == b.View().InputSession,"explicit takeover");
         return a.View().InputSession;
     }
     async Task<string> StartEdge()
     {
         a.Run(new("startEdge","right",bid));
-        b.Run(new("startInput","",aid));
+        await Approve();
         await Until(() => a.View().InputSession != "" && a.View().InputSession == b.View().InputSession &&
             b.View().Edge == "right" && a.View().DesktopWidth == 1080 && a.View().DesktopHeight == 1920,
             "edge negotiation with portrait desktop");
@@ -220,7 +283,7 @@ try
         events.Last()==new Stroke("key",16),"layout change releases and cancels");
     Volatile.Write(ref desktopWidth,0);
     a.Run(new("startEdge","left",bid));
-    b.Run(new("startInput","",aid));
+    await Approve();
     await Until(()=>!a.View().InputWanted && !b.View().InputWanted,"receiver without edge dimensions fails closed");
     events.Clear();
     var token = await StartInput();
@@ -277,7 +340,7 @@ try
     a.Run(new("yes","",a.View().Ticket));
     b.Run(new("yes","",b.View().Ticket));
     await Until(() => a.View().Online == bid && b.View().Online == aid &&
-        a.View().Peers.Single().Grants.Length == 0, "new pairing resets permissions");
+        a.View().Peers.Single().Grants.Length == 0 && a.View().Peers.Single().Placement == "", "new pairing resets permissions and layout");
     a.Run(new("stop"));
     await Until(() => b.View().Online == "" && a.View().Peers.Length == 1, "stop retains trust");
     b.Dispose();

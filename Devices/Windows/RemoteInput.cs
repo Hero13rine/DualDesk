@@ -9,6 +9,7 @@ static class RemoteInput
 
     public static Command Toggle(Snapshot state) => state.InputWanted
         ? new("endInput","",state.InputSession)
+        : state.InputRequests ? new("acceptInput",state.InputRequest,state.Online)
         : new("enableInput","",state.Online);
 
     // Native INPUT union on the win-x64 target.

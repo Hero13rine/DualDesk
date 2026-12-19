@@ -45,6 +45,18 @@ final class SyntheticWindow: NSWindow {
         let app = NSApplication.shared
         app.setActivationPolicy(.accessory)
         inputTrial()
+        let nearby = [Candidate(Name:"Desktop",Address:"192.0.2.21"),Candidate(Name:"Desktop",Address:"192.0.2.22")]
+        var drops = [String]()
+        func drop(_ items:[String],_ candidates:[Candidate],_ side:ScreenEdge) -> Bool {
+            DeviceLayout.drop(items,token:"local",nearby:candidates,side:side) { side,peer in
+                drops.append(side.rawValue + (peer?.Address ?? ""))
+            }
+        }
+        precondition(drop(["local1"],nearby,.right))
+        precondition(!drop(["local"],nearby,.top) && !drop(["other0"],nearby,.left))
+        precondition(!drop(["local0","local1"],nearby,.bottom) && !drop(["local0"],[],.left))
+        precondition(drop(["local"],[],.bottom) && drops == ["right192.0.2.22","bottom"])
+        print("PASS layout drop routing, same names, invalid tokens and repositioning")
         var hides = [Bool](), settings = [Bool]()
         var firstShow = true
         var associations = [Bool]()
@@ -56,20 +68,35 @@ final class SyntheticWindow: NSWindow {
             associations.append($0)
             return associations.count == 2 ? .failure : .success
         })
-        cursor.hide()
-        cursor.hide()
+        precondition(cursor.hide() && cursor.hide())
         cursor.restore()
         cursor.restore()
         cursor.restore()
         precondition(hides == [true,false,false] && settings == [true,false])
         precondition(associations == [false,true,true])
         let fallback = LocalCursor(change:{ _,hide in hides.append(hide); return .failure },configure:{ _ in false })
-        fallback.hide()
+        precondition(!fallback.hide())
         fallback.restore()
         precondition(hides == [true,false,false,true])
+        var steps = [String]()
+        let failedFreeze = LocalCursor(change:{ _, hide in
+            steps.append(hide ? "hide":"show"); return .success
+        },configure:{ _ in true },associate:{ linked in
+            steps.append(linked ? "link":"freeze"); return linked ? .success : .failure
+        })
+        precondition(!failedFreeze.hide())
+        precondition(steps == ["hide","freeze","show"])
+        print("PASS failed cursor capture restores visibility before refusing entry")
         print("PASS background cursor visibility balance, retry and unavailable API fallback")
         let local = CGRect(x:-800,y:-100,width:800,height:600)
         let remote = CGSize(width:1080,height:1920)
+        precondition(CursorRedraw.schedule(on:CGRect(origin:.zero,size:local.size)) == nil)
+        let redraw = CursorRedraw.schedule(on:local)!
+        redraw.cancel()
+        let panel = CursorRedraw.panel
+        precondition(panel.ignoresMouseEvents && panel.styleMask.contains(.nonactivatingPanel))
+        precondition(!panel.canBecomeKey && !panel.canBecomeMain && !panel.isVisible)
+        print("PASS secondary display redraw only, no focus or mouse capture")
         for edge in ScreenEdge.allCases {
             let horizontal = edge.horizontal
             let axis = edge.sign * edge.boundary(local)
@@ -88,6 +115,47 @@ final class SyntheticWindow: NSWindow {
         precondition(ScreenEdge.right.entrance(CGPoint(x:0,y:200),CGPoint(x:1,y:0),
             displays:[local,local.offsetBy(dx:800,dy:0)],remote:remote) == nil)
         print("PASS four edges, negative origins, internal seam, drag guard and return inset")
+        let touching = CGPoint(x:local.minX,y:200)
+        for gap:CGFloat in [13,2,1,0.5,0] {
+            let route = ScreenEdge.left.entrance(touching,CGPoint(x:-14,y:0),displays:[local],remote:remote,
+                                                 livePosition:{ CGPoint(x:local.minX+gap,y:200) })
+            precondition((route != nil) == (gap == 0))
+        }
+        precondition(ScreenEdge.right.entrance(CGPoint(x:-1,y:200),CGPoint(x:1,y:0),
+            displays:[local],remote:remote,livePosition:{ fatalError("unexpected right edge lookup") }) != nil)
+        precondition(ScreenEdge.left.entrance(CGPoint(x:-400,y:200),CGPoint(x:-1,y:0),
+            displays:[local],remote:remote,livePosition:{ fatalError("unexpected interior lookup") }) == nil)
+        print("PASS left contact before capture, unchanged right entry and no interior lookups")
+        let hover = CGEvent(source:nil)!
+        hover.type = .mouseMoved
+        let insets = NSEdgeInsets(top:28,left:0,bottom:67,right:0)
+        hover.location = CGPoint(x:-400,y:499)
+        hover.setIntegerValueField(.mouseEventDeltaY,value:5)
+        let bottom = ScreenEdge.bottom.entrance(hover.location,CGPoint(x:0,y:5),displays:[local],remote:remote)!
+        precondition(bottom.finishSystemHover(hover,from:CGPoint(x:-400,y:495),reserved:insets))
+        precondition(hover.location == CGPoint(x:-400,y:421) && hover.getIntegerValueField(.mouseEventDeltaY) == 0)
+        precondition(bottom.landing.y == 488 && bottom.fraction == 0.5)
+        hover.location = CGPoint(x:-800,y:200)
+        let left = ScreenEdge.left.entrance(hover.location,CGPoint(x:-1,y:0),displays:[local],remote:remote)!
+        hover.setIntegerValueField(.mouseEventDeltaX,value:-3)
+        precondition(!left.finishSystemHover(hover,from:CGPoint(x:-797,y:200),reserved:insets))
+        precondition(hover.getIntegerValueField(.mouseEventDeltaX) == -3)
+        precondition(left.finishSystemHover(hover,from:CGPoint(x:-400,y:490),reserved:insets))
+        precondition(hover.getIntegerValueField(.mouseEventDeltaX) == 0)
+        print("PASS ordinary edge consumed, Dock departure delivered once")
+        precondition(hover.location == CGPoint(x:-800,y:200))
+        precondition(left.finishSystemHover(hover,from:CGPoint(x:-770,y:200),reserved:NSEdgeInsets(top:0,left:60,bottom:0,right:0)))
+        precondition(hover.location == CGPoint(x:-728,y:200) && left.landing.x == -788)
+        for x:CGFloat in [-800,-799,-1] {
+            hover.location = CGPoint(x:x,y:-90)
+            precondition(left.finishSystemHover(hover,from:touching,reserved:insets))
+            precondition(hover.location == CGPoint(x:x,y:-60))
+            hover.location = CGPoint(x:x,y:495)
+            precondition(left.finishSystemHover(hover,from:touching,reserved:insets))
+            precondition(hover.location == CGPoint(x:x,y:421))
+        }
+        print("PASS menu bar and Dock retirement preserve horizontal contact")
+        print("PASS final local hover avoids Dock without shifting entry or return")
         let origin = ReturnOrigin(point:CGPoint(x:2036,y:500),time:10_000_000)
         let sample = CGEvent(source:nil)!
         sample.type = .mouseMoved
@@ -170,7 +238,7 @@ final class SyntheticWindow: NSWindow {
         precondition(event.getIntegerValueField(.mouseEventDeltaX) == 0)
         print("PASS original return event delivered at fixed inset without remote delta")
         event.location = CGPoint(x:-1,y:200)
-        precondition(!replay(.keyDown) && replay(.mouseMoved,1))
+        precondition(!replay(.keyDown) && replay(.mouseMoved,1) && transcript.suffix(2).first == "enter,0,0")
         event.type = .keyDown
         event.setIntegerValueField(.keyboardEventKeycode,value:53)
         precondition(replay(.keyDown) && transcript.last == "key,27,1")
@@ -179,7 +247,7 @@ final class SyntheticWindow: NSWindow {
         precondition(replay(.keyDown) && transcript.last == "endInput")
         event.flags = []
         for reason in [CGEventType.tapDisabledByTimeout,.tapDisabledByUserInput] {
-            precondition(replay(.mouseMoved,1))
+            precondition(replay(.mouseMoved,1) && transcript.suffix(2).first == "enter,0,0")
             let oldCount = transcript.count
             precondition(!edgeControl.replay(reason,event,display:local,remote:remote))
             precondition(transcript.count == oldCount + 1 && transcript.last == "endInput")
@@ -319,15 +387,16 @@ final class SyntheticWindow: NSWindow {
         store.helper.waitUntilExit()
         precondition(store.helper.terminationStatus == 0)
         print("PASS Swift UI to .NET helper startup, add, cancel and clean exit")
-        for page in 0...3 {
-            let dark = page == 1
-            let connected = page >= 2
-            let peer = Peer(Id:"FEDCBA987654",Name:"Desktop",Address:"192.0.2.22",Alias:"",Grants:["接收文本","发送文本","发送键鼠输入"])
+        for page in 0...6 {
+            let dark = page == 1 || page == 5
+            let connected = (2...4).contains(page) || page == 6
+            var peer = Peer(Id:"FEDCBA987654",Name:"Desktop",Address:"192.0.2.22",Alias:"",Grants:["接收文本","发送文本","发送键鼠输入"])
+            if page == 6 { peer.Placement = "left" }
             let data = StateData(Name:"Notebook", Id:"0123456789ABCDEF", Addresses:["192.0.2.15"],
-                Status: connected ? "剪贴板已启用，仅同步新复制的内容" : dark ? "请在两端核对全部字符，一致后分别确认" : "选择添加设备，在两台电脑上打开添加页",
-                Online:connected ? peer.Id : "", Remaining:dark ? 75 : 0, Candidates:[], Code: dark ? "A0BCDE1234" : "",
+                Status: connected ? "剪贴板已启用，仅同步新复制的内容" : page == 5 ? "正在寻找附近设备，也可手动输入 IPv4 地址" : dark ? "请在两端核对全部字符，一致后分别确认" : "选择添加设备，在两台电脑上打开添加页",
+                Online:connected ? peer.Id : "", Remaining:dark ? 75 : 0, Candidates:page == 5 ? [Candidate(Name:"Desktop",Address:"192.0.2.22")] : [], Code: page == 1 ? "A0BCDE1234" : "",
                 Pending:"Desktop · 1234567890", Ticket:"", Selected:"", Peers:connected ? [peer] : [], Features:["文本","图片","文件","音频","窗口画面","屏幕画面","键鼠输入","显示交接"],
-                Clipboard:connected,Wanted:connected ? ["接收文本"] : [],Sharing:connected ? ["接收文本":"test"] : [:], InputAvailable:connected, ExtendedInput:connected, WindowsKey:connected, InputWanted:connected, InputSession:connected ? "sample" : "",Edge:page == 3 ? "right" : "")
+                Clipboard:connected,Wanted:connected ? ["接收文本"] : [],Sharing:connected ? ["接收文本":"test"] : [:], PairPlacement:page == 1 ? "left" : "", InputRequests:true, InputAvailable:connected, ExtendedInput:connected, WindowsKey:connected, InputWanted:connected && page < 4, InputSession:connected && page < 4 ? "sample" : "",Edge:page == 3 ? "right" : "")
             let view = NSHostingView(rootView: Home(store:store, d:data).background(Color(nsColor:.windowBackgroundColor)).environment(\.colorScheme,dark ? .dark : .light))
             window.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
             window.contentView = view
@@ -335,7 +404,7 @@ final class SyntheticWindow: NSWindow {
             RunLoop.current.run(until: Date().addingTimeInterval(0.6))
             let bitmap = view.bitmapImageRepForCachingDisplay(in:view.bounds)!
             view.cacheDisplay(in:view.bounds, to:bitmap)
-            try bitmap.representation(using:.png, properties:[:])!.write(to:URL(fileURLWithPath:page == 3 ? "build/devices-edge.png" : connected ? "build/devices-clipboard.png" : "build/devices-\(dark).png"))
+            try bitmap.representation(using:.png, properties:[:])!.write(to:URL(fileURLWithPath:page >= 4 ? "build/layout-\(page).png" : page == 3 ? "build/devices-edge.png" : connected ? "build/devices-clipboard.png" : "build/devices-\(dark).png"))
         }
         window.close()
     }

@@ -76,15 +76,15 @@ public sealed partial class Link
 #endif
     }
 
-    void Connect(string address, Peer? expected)
+    void Connect(string address, Peer? expected, string placement = "")
     {
         if (dial != null) return;
         status = "正在连接…";
         dial = CancellationTokenSource.CreateLinkedTokenSource(expected == null ? adding!.Token : lifetime.Token);
-        _ = Dial(address, expected, dial);
+        _ = Dial(address, expected, dial, placement);
     }
 
-    async Task Dial(string address, Peer? expected, CancellationTokenSource attempt)
+    async Task Dial(string address, Peer? expected, CancellationTokenSource attempt, string placement)
     {
         using var client = new TcpClient(AddressFamily.InterNetwork);
         try
@@ -92,7 +92,7 @@ public sealed partial class Link
             using var timeout = CancellationTokenSource.CreateLinkedTokenSource(attempt.Token);
             timeout.CancelAfter(5000);
             await client.ConnectAsync(IPAddress.Parse(address), targetPort, timeout.Token);
-            await Session(client, expected, attempt);
+            await Session(client, expected, attempt, placement);
         }
         catch (Exception e)
         {
@@ -140,7 +140,7 @@ public sealed partial class Link
         }
     }
 
-    async Task Session(TcpClient client, Peer? expected, CancellationTokenSource? attempt)
+    async Task Session(TcpClient client, Peer? expected, CancellationTokenSource? attempt, string placement = "")
     {
         bool outgoing = attempt != null;
         string address = ((IPEndPoint)client.Client.RemoteEndPoint!).Address.ToString();
@@ -186,7 +186,7 @@ public sealed partial class Link
         if (saved == null)
         {
             await wire.Match("pair", ct);
-            await Pair(client, wire, window!, remote, address, outgoing, ct);
+            await Pair(client, wire, window!, remote, address, outgoing, placement, ct);
         }
         else
         {
@@ -222,9 +222,11 @@ public sealed partial class Link
             }
             while (true)
             {
-                int delay;
-                lock (gate) delay = session != "" ? 8 : supported ? 250 : 1800;
-                await Task.Delay(delay, lifetime.Token);
+                bool sharingInput;
+                lock (gate) sharingInput = session != "";
+                if (!sharingInput) await Task.Delay(supported ? 250 : 1800, lifetime.Token);
+                else if (role == "S1") await inputReady.WaitAsync(32, lifetime.Token);
+                // R1 waits on the authenticated exchange itself. No second timer on Windows.
                 using var heartbeat = CancellationTokenSource.CreateLinkedTokenSource(lifetime.Token);
                 heartbeat.CancelAfter(5000);
                 await CheckPermissions(client, wire, heartbeat.Token);
@@ -310,7 +312,7 @@ public sealed partial class Link
     static string Hash(string text) => Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(text)));
 
     async Task Pair(TcpClient client, Wire wire, CancellationTokenSource window, string remote,
-                    string address, bool outgoing, CancellationToken handshake)
+                    string address, bool outgoing, string placement, CancellationToken handshake)
     {
         var key = Guid.NewGuid().ToString("N");
         var approval = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -336,6 +338,7 @@ public sealed partial class Link
                 pending = label + " · " + remote[..10];
                 code = Hash("compare/" + transcript)[..10];
                 confirmation = approval;
+                pairPlacement = placement;
                 status = "请在两端核对全部字符，一致后分别确认";
                 Publish();
             }
@@ -357,7 +360,7 @@ public sealed partial class Link
             {
                 ct.ThrowIfCancellationRequested();
                 if (window != adding || key != ticket || Now >= expires) throw new OperationCanceledException();
-                Save(new(remote, [.. registry.Peers, new(remote, label, address, epoch)]));
+                Save(new(remote, [.. registry.Peers, new(remote, label, address, epoch, Placement:pairPlacement)]));
                 EndAdd();
                 Activate(client, remote);
             }
