@@ -1,0 +1,75 @@
+name: Bug report · 问题反馈
+description: Describe a problem and how to reproduce it. 描述故障和复现步骤。
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        **Public issue · 公开反馈** — English or Chinese welcome. 中英文均可。
+        For suspected unauthorized access or data leaks, [report privately](https://github.com/Hero13rine/DualDesk/security/advisories/new).
+        疑似越权或数据泄露请用[私密报告](https://github.com/Hero13rine/DualDesk/security/advisories/new)。
+        Use synthetic examples. Omit keys, pairing data, clipboard contents, screenshots, personal files and raw logs.
+        请用合成示例，勿上传密钥、配对信息、真实剪贴板内容、截图、个人文件或原始日志。
+  - type: dropdown
+    id: area
+    attributes:
+      label: Affected feature · 涉及功能
+      options:
+        - Installation or startup · 安装或启动
+        - Discovery, pairing or reconnect · 发现、配对或重连
+        - Keyboard and mouse · 键鼠共享
+        - Clipboard · 剪贴板
+        - Picture-in-picture · 画中画
+        - Display handoff · 显示器交接
+        - File transfer · 文件传输
+        - Layout or presets · 布局或场景
+        - Other or unsure · 其他或不确定
+    validations:
+      required: true
+  - type: input
+    id: mac
+    attributes:
+      label: Mac · macOS + DualDesk version and build / 系统、软件版本及构建号
+      description: Use the running version. Enter unknown or N/A if needed. 填实际运行版本，查不到可填未知或不适用。
+      placeholder: macOS 15.5 · DualDesk 2.0.0-preview.1 (build 1)
+    validations:
+      required: true
+  - type: input
+    id: windows
+    attributes:
+      label: Windows · OS + DualDesk version and build / 系统、软件版本及构建号
+      description: Check this computer separately. Enter unknown or N/A if needed. 请单独核对这一端，查不到可填未知或不适用。
+      placeholder: Windows 11 24H2 · DualDesk 2.0.0-preview.1 (build 1)
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce · 复现步骤
+      description: Include the direction and enabled features. 写明操作方向和已开启的功能。
+      placeholder: |
+        1. Enable keyboard and mouse on both computers. 两端开启键鼠共享。
+        2. Move from Windows to the Mac across the right edge. 从 Windows 右侧移向 Mac。
+    validations:
+      required: true
+  - type: textarea
+    id: outcome
+    attributes:
+      label: Expected and actual behavior · 预期与实际结果
+      placeholder: I expected the pointer to reach the Mac, but it stopped at the edge. 希望指针进入 Mac，实际卡在边缘。
+    validations:
+      required: true
+  - type: dropdown
+    id: frequency
+    attributes:
+      label: Frequency · 出现频率
+      options:
+        - Every time · 每次
+        - Sometimes · 偶发
+        - Once · 仅一次
+        - Unsure · 不确定
+  - type: textarea
+    id: context
+    attributes:
+      label: Additional context · 补充信息
+      description: Mention relevant permissions, other sharing tools or workarounds. 可补充权限状态、其他共享软件或临时解决方法。
