@@ -54,14 +54,14 @@ public sealed partial class Link
         ResetShared();
         Publish();
     }
-    static bool AcceptSequence(Stroke[] events,string source,ref string activeSource)
+    bool AcceptSequence(Stroke[] events,string source,ref string activeSource)
     {
         foreach(var s in events)
         {
             if(!s.Valid) return false;
             if(s.Kind=="enter" && activeSource=="") activeSource=source;
             else if(s.Kind=="leave" && activeSource==source) activeSource="";
-            else if(activeSource!=source || s.Kind is "leave" or "enter" || source=="R1" && !ReverseValid(s)) return false;
+            else if(activeSource!=source || s.Kind is "leave" or "enter" || !samePlatform && source=="R1" && !ReverseValid(s)) return false;
         }
         return true;
     }
@@ -91,7 +91,7 @@ public sealed partial class Link
         lock(gate)
         {
             if(active!=client || nonce!=packet.Nonce || !Offering) return;
-            string key=role=="S1" ? nonce+other.Nonce : other.Nonce+nonce;
+            string key=LayoutLeader ? nonce+other.Nonce : other.Nonce+nonce;
             if(other.Layout!=LayoutId || packet.Layout!=LayoutId)
             {
                 if(sharedToken!="") { ResetShared(); Publish(); }
@@ -109,10 +109,13 @@ public sealed partial class Link
                 return;
             }
             sharedContact=Now;
+            // Ownership is local to the adapter, not the advertised role of the peer.
+            // Across always means Mac sending or Windows receiving, even with two like adapters.
+            string peerSource=role=="S1" ? "R1" : "S1";
             var next=owner;
             // Contending attempts cancel both before clicks or keys reach either desktop.
             if(other.Token!=key || packet.Events.Length!=0 && other.Events.Length!=0 ||
-               !AcceptSequence(packet.Events,role,ref next) || !AcceptSequence(other.Events,remote.R!,ref next))
+               !AcceptSequence(packet.Events,role,ref next) || !AcceptSequence(other.Events,peerSource,ref next))
             {
                 NoteStop(packet.Events.Length!=0 && other.Events.Length!=0 ? "双方同时触边，已交还本机" : "键鼠会话或输入顺序变化，已释放");
                 ResetShared(); Publish(); return;

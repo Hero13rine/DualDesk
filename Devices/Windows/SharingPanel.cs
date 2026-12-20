@@ -67,13 +67,13 @@ sealed partial class Dashboard
         bool both=peer.AutoInput && peer.AutoReverse;
         if(s.CanShare)
         {
-            string note=s.Shared ? (s.Across ? "正在使用 Mac 的键鼠" : s.OnMac ? "正在使用 Windows 的键鼠 · Esc 停止" :
+            string note=s.Shared ? (s.Across ? "正在使用对方的键鼠" : s.OnMac ? "正在使用本机的键鼠 · Esc 停止" :
                 "已就绪 · 任一边都能主动跨屏") : both ? "等待另一台电脑开启共享" : "两台电脑都能使用自己的键鼠控制对方";
             rows.Children.Add(Feature("\uE765","键鼠共享",note,both,
                 both || s.Board!=null && (!s.InputWanted || s.Edge!="") && (s.ReverseRequest=="" || s.MacEdge),
                 on=>link.Run(new(on?"shareKeys":"stopKeys","",id))));
             if(!both && (mac || win))
-                rows.Children.Add(Row(Label("单向共享 · 使用"+(mac?" Mac ":" Windows ")+"键鼠",12),
+                rows.Children.Add(Row(Label("单向共享 · 使用"+(mac?"对方":"本机")+"键鼠",12),
                     ActionButton("关闭单向共享",()=>link.Run(new("stopKeys","",id)))));
         }
         else if(s.InputAvailable)

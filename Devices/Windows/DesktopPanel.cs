@@ -185,7 +185,7 @@ sealed class DesktopPanel : Canvas
             int number=mac ? i+1:i-a.Length+1;
             double width=Math.Max(1,r.W*scale-6),height=Math.Max(1,r.H*scale-6);
             var native=mac ? r : m?.Target[number-1] ?? r;
-            string title=(mac ? "Mac ":"Windows ")+number;
+            string title=(mac ? "对方 ":"本机 ")+number;
             var tint=mac ? Color.FromRgb(68,118,230):Color.FromRgb(5,158,140);
             bool active=mac ? state.Across : state.OnMac;
             var tile=new Border {

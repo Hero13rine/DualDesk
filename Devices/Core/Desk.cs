@@ -126,21 +126,33 @@ public sealed partial class Link
         if (online=="" || !Desk.Valid(monitors) || !Desk.Valid(otherScreens)) return;
         var a = role=="S1" ? monitors : otherScreens;
         var b = role=="S1" ? otherScreens : monitors;
-        var key = Hash(JsonSerializer.Serialize(new[]{a,b}));
+        // Native adapters expect local Source on Mac and local Target on Windows.
+        // Both machines hash the leader's order even for identical monitor IDs.
+        var ordered=samePlatform && !LayoutLeader ? new[]{b,a} : new[]{a,b};
+        var key=Hash((samePlatform ? "same/" : "")+JsonSerializer.Serialize(ordered));
         var next = new Desk(a,b,new(0,0),key);
         var peer = Current;
         var saved=peer.Layouts?.GetValueOrDefault(key);
+        // A position chosen while pairing on the non-leading Mac is a real edit.
+        if (samePlatform && !LayoutLeader && saved==null && IsSide(peer.Placement)) edit++;
         desk=next with { Shift=saved!=null && next.Touches(saved) ? saved : next.Beside(peer.Placement) };
-        if(canFit && peer.Fitted?.GetValueOrDefault(key) is string side && IsSide(side))
+        if(peer.Fitted?.GetValueOrDefault(key) is string side && CanProject(next,side))
             desk=desk with { FitSide=side };
         if (peer.LastDesk?.Key!=key || peer.LastDesk.Shift!=desk.Shift || peer.LastDesk.FitSide!=desk.FitSide) Replace(peer with { LastDesk=desk });
         dirty=true;
         restore=true;
     }
+    bool CanProject(Desk layout,string side)
+    {
+        if(!canFit || !IsSide(side) || (layout with { FitSide=side }).Projected==null) return false;
+        // A very small panel may collapse in just one of the two native views.
+        return !samePlatform || new Desk(layout.Target,layout.Source,Invert(layout.Shift)!,
+            layout.Key,Opposite(side)).Projected!=null;
+    }
     void MoveDesk(Offset position,string fit="")
     {
         if (desk==null || desk.Shift==position && desk.FitSide==fit) return;
-        if (fit!="" && (!canFit || !IsSide(fit) || (desk with { FitSide=fit }).Projected==null))
+        if (fit!="" && !CanProject(desk,fit))
         {
             status="无法对齐当前屏幕，请使用自定义排列";
             return;
@@ -162,6 +174,11 @@ public sealed partial class Link
         restore=dirty=true;
         status="屏幕位置已保存";
     }
+    static Offset? Invert(Offset? p) => p==null ? null : new(-p.X,-p.Y);
+    static string Opposite(string side) => side switch {
+        "left"=>"right", "right"=>"left", "top"=>"bottom", "bottom"=>"top",
+        ""=>"", _=>throw new InvalidDataException()
+    };
     void ReadDesk(string json)
     {
         var update=JsonSerializer.Deserialize<DeskUpdate>(json) ?? throw new InvalidDataException();
@@ -176,11 +193,16 @@ public sealed partial class Link
             otherScreens=update.Screens;
             Rebuild();
         }
-        if (role=="R1" && desk!=null && update.Key==desk.Key &&
+        if (samePlatform)
+        {
+            // A peer describes the opposite translation, in its own desktop coordinates.
+            update=update with { Location=Invert(update.Location), FitSide=Opposite(update.FitSide) };
+        }
+        if (!LayoutLeader && desk!=null && update.Key==desk.Key &&
             (update.Location!=desk.Shift || update.FitSide!=desk.FitSide || update.Edit!=receivedEdit)) dirty=true;
         if (update.Identify!=remoteIdentify) { remoteIdentify=update.Identify; flash++; }
         if (desk!=null && update.Key==desk.Key && update.Location is {} move &&
-            (role=="R1" || receivedEdit!=update.Edit))
+            (!LayoutLeader || receivedEdit!=update.Edit))
         {
             // Only accept a native, non-overlapping edge contact.
             if (!desk.Touches(move)) throw new InvalidDataException();
@@ -188,7 +210,7 @@ public sealed partial class Link
         }
         // Never mint a fresh control request while the receiver is still
         // applying its previous default position for a new monitor set.
-        if (role=="S1" && desk!=null)
+        if (LayoutLeader && desk!=null)
         {
             bool matches=update.Key==desk.Key && update.Location==desk.Shift && update.FitSide==desk.FitSide;
             if (matches && !aligned) restore=true;
@@ -207,7 +229,7 @@ public sealed partial class Link
         foreach (var d in p.Sync ?? [])
             if (Directions.Contains(d) && p.Grants?.Contains(d)==true)
                 wanted.TryAdd(d,Guid.NewGuid().ToString("N"));
-        if (!Mutual && reverseRequest=="" && desk!=null && role=="S1" && aligned && receiverReady && p.AutoInput && p.Grants?.Contains(SendInput)==true && intent=="")
+        if (!samePlatform && !Mutual && reverseRequest=="" && desk!=null && role=="S1" && aligned && receiverReady && p.AutoInput && p.Grants?.Contains(SendInput)==true && intent=="")
         {
             edge=IsSide(p.Placement) ? p.Placement : "right";
             intent=Guid.NewGuid().ToString("N");
@@ -242,7 +264,7 @@ public sealed partial class Link
             if (!monitors.SequenceEqual(next!))
             {
                 monitors=next!;
-                if (role=="S1") edit++;
+                if (LayoutLeader) edit++;
                 Rebuild();
                 dirty=true;
             }

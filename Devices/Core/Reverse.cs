@@ -17,7 +17,17 @@ public sealed partial class Link
     string ReverseGrant => role=="S1" ? ReceiveInput : SendInput;
     // A saved two-way choice falls back to the forward path only on older peers.
     bool ReverseEnabled => !Current.AutoInput && Current.AutoReverse && Current.Grants?.Contains(ReverseGrant)==true;
-    string LayoutId => desk==null ? "" : $"{desk.Key}:{desk.Shift.X}:{desk.Shift.Y}"+(desk.FitSide=="" ? "" : ":"+desk.FitSide);
+    string LayoutId
+    {
+        get
+        {
+            if(desk==null) return "";
+            bool flip=samePlatform && !LayoutLeader;
+            var shift=flip ? Invert(desk.Shift)! : desk.Shift;
+            string side=flip ? Opposite(desk.FitSide) : desk.FitSide;
+            return $"{desk.Key}:{shift.X}:{shift.Y}"+(side=="" ? "" : ":"+side);
+        }
+    }
     bool Transition(Stroke s)
     {
         if(!macEdge) return ReverseValid(s);

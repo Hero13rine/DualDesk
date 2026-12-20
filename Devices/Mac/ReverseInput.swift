@@ -17,6 +17,7 @@ final class MacReceiver {
     private var point=CGPoint.zero
     private var bounds=CGRect.zero
     private var panels:[CGRect]?
+    private var samePlatform=false
     private var entered=false
     private var last=0.0
     private var timer:Timer?
@@ -34,12 +35,13 @@ final class MacReceiver {
         stop()
         approved=request
     }
-    func update(_ request:String, _ next:String, panels:[CGRect]?=nil) {
+    func update(_ request:String, _ next:String, panels:[CGRect]?=nil, samePlatform:Bool=false) {
         if request.isEmpty || request != approved { stop(); return }
         if next.isEmpty { return }
         if token==next { return }
         guard token.isEmpty else { fail(); return }
         token=next
+        self.samePlatform=samePlatform
         self.panels=panels
         bounds=panels?.reduce(CGRect.null){ $0.union($1) } ?? CGDisplayBounds(CGMainDisplayID())
         guard !bounds.isEmpty else { fail(); return }
@@ -115,6 +117,7 @@ final class MacReceiver {
 
     private var flags:CGEventFlags {
         var f:CGEventFlags=[]
+        if keys.contains(59) { f.insert(.maskControl) }
         if keys.contains(55) { f.insert(.maskCommand) }
         if keys.contains(56) { f.insert(.maskShift) }
         if keys.contains(58) { f.insert(.maskAlternate) }
@@ -132,13 +135,14 @@ final class MacReceiver {
         if down && !repeatKey { keys.append(k) }
         if !down { keys.removeAll { $0==k } }
         let event=CGEvent(keyboardEventSource:nil,virtualKey:k,keyDown:down)
-        if [55,56,58].contains(k) { event?.type = .flagsChanged }
+        if [55,56,58,59].contains(k) { event?.type = .flagsChanged }
         else if down && repeatKey { event?.setIntegerValueField(.keyboardEventAutorepeat,value:1) }
         emit(event)
     }
     private func mouse(_ b:Int,_ type:CGEventType) {
-        let button:CGMouseButton=b==2 ? .right : b==3 ? .center : .left
+        let button=CGMouseButton(rawValue:UInt32(max(0,b-1))) ?? .center
         let event=CGEvent(mouseEventSource:nil,mouseType:type,mouseCursorPosition:point,mouseButton:button)
+        if b>3 { event?.setIntegerValueField(.mouseEventButtonNumber,value:Int64(b-1)) }
         if type != .mouseMoved { event?.setIntegerValueField(.mouseEventClickState,value:1) }
         emit(event)
     }
@@ -168,8 +172,14 @@ final class MacReceiver {
                 guard panels.contains(where:{$0.contains(point)}) else { fail(); return }
             }
             let b=buttons.last ?? 0
-            mouse(b,b==1 ? .leftMouseDragged : b==2 ? .rightMouseDragged : b==3 ? .otherMouseDragged : .mouseMoved)
-        case "key": if let k=Self.codes[s.X] { key(k,s.Y==1) }
+            mouse(b,b==1 ? .leftMouseDragged : b==2 ? .rightMouseDragged : b>=3 ? .otherMouseDragged : .mouseMoved)
+        case "key":
+            // Windows Ctrl maps to Command. Between Macs keep both modifiers distinct.
+            if samePlatform && s.X==17 { key(59,s.Y==1) }
+            else if samePlatform && s.X==91 { key(55,s.Y==1) }
+            else if let k=Self.codes[s.X] { key(k,s.Y==1) }
+        case "horizontal" where samePlatform:
+            emit(CGEvent(scrollWheelEvent2Source:nil,units:.pixel,wheelCount:2,wheel1:0,wheel2:Int32(-s.X),wheel3:0))
         case "button": button(s.X,s.Y==1)
         case "wheel":
             emit(CGEvent(scrollWheelEvent2Source:nil,units:.pixel,wheelCount:1,wheel1:Int32(s.X),wheel2:0,wheel3:0))
