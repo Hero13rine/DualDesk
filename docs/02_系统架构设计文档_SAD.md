@@ -212,7 +212,7 @@
 2. **恢复与共存**　停止本轮共享，恢复原先运行的 Deskflow 实例，核对本机输入和既有跨屏操作。单独记录共存结果。发生冲突时停用 DualDesk 对应功能，保留其他会话和旧工具配置。
 3. **复用评估**　从上游固定快照的 [Windows 剪贴板归属判断](https://github.com/deskflow/deskflow/blob/42cb8af242ef9f0b4b64e58a9fba1fd8f07fc7be/src/lib/platform/MSWindowsClipboard.cpp)、[按键释放](https://github.com/deskflow/deskflow/blob/42cb8af242ef9f0b4b64e58a9fba1fd8f07fc7be/src/lib/deskflow/KeyState.cpp)和[跨屏控制](https://github.com/deskflow/deskflow/blob/42cb8af242ef9f0b4b64e58a9fba1fd8f07fc7be/src/lib/server/Server.cpp)入手，先整理行为与失败用例。复用实现时保留 DualDesk 的本机授权、随时停止和断线释放规则。
 
-这三个文件标注 `GPL-2.0-only WITH LicenseRef-OpenSSL-Exception`，参见 [Deskflow 许可](https://github.com/deskflow/deskflow/blob/42cb8af242ef9f0b4b64e58a9fba1fd8f07fc7be/LICENSE)。直接引入或移植前，逐文件核对版本、例外、版权声明、依赖和分发要求，记录来源与修改，并确认与项目许可方案相容。当前预览未引入这些文件，项目许可尚未确定。
+这三个文件标注 `GPL-2.0-only WITH LicenseRef-OpenSSL-Exception`，参见 [Deskflow 许可](https://github.com/deskflow/deskflow/blob/42cb8af242ef9f0b4b64e58a9fba1fd8f07fc7be/LICENSE)。直接引入或移植前，逐文件核对版本、例外、版权声明、依赖和分发要求，记录来源与修改，并确认与项目许可方案相容。当前预览未引入这些文件，DualDesk 自有部分采用 [Apache-2.0](../LICENSE)。
 
 ### 第一阶段开发预览的实现取舍
 

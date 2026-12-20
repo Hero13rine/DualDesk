@@ -13,7 +13,8 @@
   <a href="README.zh-CN.md">简体中文</a> ·
   <a href="#download">Download</a> ·
   <a href="#quick-start">Quick start</a> ·
-  <a href="https://github.com/Hero13rine/DualDesk/issues">Issues</a>
+  <a href="https://github.com/Hero13rine/DualDesk/issues">Issues</a> ·
+  <a href="LICENSE"><img src="Assets/license.svg" alt="Apache-2.0"></a>
 </p>
 
 ![Illustration of copying text on a Mac, moving across the screen edge and pasting on Windows](Assets/workspace.svg)
@@ -48,6 +49,12 @@ Extract both archives. Open `DualDeskDevices.app` on the Mac and run `DualDeskDe
 - **One active pair.** Either computer can connect. Both sides must agree to each feature. After a reconnect, cross the edge again to resume control.
 - **Two ways to align screens.** Match the full edges of different-sized screens, or choose a custom offset. DualDesk remembers each layout without changing your system display settings.
 - **Local transfer.** Share newly copied text up to 256 KiB or PNG images up to 4 MiB. This preview does not stream video or move files or windows between computers.
+
+## License
+
+Copyright 2026 Hero13rine. You may use DualDesk commercially, modify it and redistribute it under the [Apache License 2.0](LICENSE). Keep the [third-party notices](THIRD_PARTY_NOTICES.md) that apply to your build.
+
+The license grants no trademark rights beyond the uses described in Section 6. Please identify unofficial builds clearly.
 
 ## Build and test
 

@@ -20,7 +20,7 @@ The historical tag [devices-v3.3.6-preview](https://github.com/Hero13rine/DualDe
 1. 从最新 `main` 新建短期分支。每个 PR 只处理一个主题，已合并的分支不再叠加新版本。通过 PR 将改动合入 `main`。
 2. 在发布 PR 中更新 [Devices/Directory.Build.props](../Devices/Directory.Build.props) 的产品版本和递增构建号，同时更新两份首页的下载链接与[更新记录](../CHANGELOG.md)。不兼容的产品变更升主版本，兼容功能升次版本，兼容修复升补丁版本。旧的 `package.sh` 只用于 1.0。
 3. 在干净的 Apple Silicon Mac 检出目录验证候选提交。合并后在实际合并提交重新运行下列命令，参数换成本次标签。需要 Swift 命令行工具、.NET 10 SDK 和 Python 3。脚本只在本地构建，不部署、不推送。
-4. 核对 `build/dist/<版本>/` 内两个压缩包、签名说明和 `SHA256SUMS.txt`。解压后对照 `BUILD.txt` 的提交号与版本，确认两端一致。分别记录合成测试与双机实测的范围。
+4. 核对 `build/dist/<版本>/` 内两个压缩包、签名说明和 `SHA256SUMS.txt`。两端应包含 [LICENSE](../LICENSE) 和[第三方声明](../THIRD_PARTY_NOTICES.md)。新增或升级依赖时，按实际分发内容核对来源与许可，同步更新声明和[打包检查](../scripts/package-notices.py)。解压后对照 `BUILD.txt` 的提交号与版本，确认两端一致。分别记录合成测试与双机实测的范围。
 5. 发布获准后，为通过验证的合并提交创建带注释的 `v<版本>` 标签，只推送本次标签。预览版在 GitHub 标记为 Pre-release，保留上一正式版的 Latest。上传校验文件和两端压缩包后，从发布页重新下载核对。已发布的标签与文件不覆盖，修复另发新版。
 
 ```sh

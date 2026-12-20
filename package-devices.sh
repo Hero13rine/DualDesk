@@ -30,38 +30,16 @@ exe="$PWD/build/devices-win/DualDeskDevices.exe"
 ./test-devices.sh "$app/Contents/Helpers/DeskLink"
 check_source
 
-# Ship the notices of the runtime packs used by each self-contained application.
-packages=$(dotnet msbuild Devices/Core/Core.csproj -nologo -getProperty:NuGetPackageRoot)
-python3 - "$packages" "$tmp" "$version" <<'PY'
-import json, shutil, sys
+python3 - <<'PY'
 from pathlib import Path
-cache, stage = map(Path, sys.argv[1:3])
 # A cached .NET build can still have the local PDB path in its binary.
 for binary in ('build/DualDeskDevices.app/Contents/Helpers/DeskLink', 'build/devices-win/DualDeskDevices.exe'):
     if (str(Path.home()) + '/').encode() in Path(binary).read_bytes():
         raise SystemExit('Local path in ' + binary + '. Rebuild from a fresh checkout.')
-for platform, project, app in [
-    ('mac', 'Core/bin/Release/net10.0/osx-arm64', 'DeskLink'),
-    ('win', 'Windows/bin/Release/net10.0-windows/win-x64', 'DualDeskDevices')
-]:
-    deps = Path('Devices', project, app + '.deps.json')
-    libs = json.loads(deps.read_text())['libraries']
-    if app + '/' + sys.argv[3] not in libs:
-        raise SystemExit('Version mismatch in ' + str(deps))
-    packs = [key[len('runtimepack.'):] for key in libs if key.startswith('runtimepack.')]
-    if not packs:
-        raise SystemExit('Missing runtime dependencies in ' + str(deps))
-    for pack in packs:
-        dest = stage / platform / 'Notices' / pack.replace('/', '-')
-        dest.mkdir(parents=True)
-        files = {p.name.lower(): p for p in (cache / pack.lower()).iterdir()}
-        license_file = files.get('license') or files['license.txt']
-        shutil.copyfile(license_file, dest / 'LICENSE.txt')
-        if 'third-party-notices.txt' in files:
-            shutil.copyfile(files['third-party-notices.txt'], dest / 'THIRD-PARTY-NOTICES.txt')
 PY
 
 for dir in "$tmp/mac" "$tmp/win"; do
+    mkdir "$dir/Notices"
     cp docs/guides/preview.txt "$dir/README.txt"
     printf 'DualDesk %s\nCommit %s\n' "$version" "$ref" > "$dir/BUILD.txt"
 done
@@ -69,8 +47,13 @@ ditto --norsrc "$app" "$tmp/mac/DualDeskDevices.app"
 cp "$exe" "$tmp/win/DualDeskDevices.exe"
 mac="$tmp/packages/DualDesk-$version-macOS-arm64.zip"
 win="$tmp/packages/DualDesk-$version-Windows-x64.zip"
+packages=$(dotnet msbuild Devices/Core/Core.csproj -nologo -getProperty:NuGetPackageRoot)
+python3 scripts/package-notices.py "$tmp/mac" "$version" Devices/Core/bin/Release/net10.0/osx-arm64/DeskLink.deps.json "$packages"
+python3 scripts/package-notices.py "$tmp/win" "$version" Devices/Windows/bin/Release/net10.0-windows/win-x64/DualDeskDevices.deps.json "$packages"
 ditto -c -k --norsrc "$tmp/mac" "$mac"
-(cd "$tmp/win" && zip -qrX "$win" DualDeskDevices.exe README.txt BUILD.txt Notices)
+(cd "$tmp/win" && zip -qrX "$win" DualDeskDevices.exe README.txt BUILD.txt LICENSE THIRD_PARTY_NOTICES.md Notices)
+python3 scripts/package-notices.py --check "$tmp/mac" "$mac"
+python3 scripts/package-notices.py --check "$tmp/win" "$win"
 ditto -x -k "$mac" "$tmp/check"
 codesign --verify --strict --deep "$tmp/check/DualDeskDevices.app"
 unzip -tq "$win"
