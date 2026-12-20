@@ -4,7 +4,7 @@
 
 ## 同系统双机试验
 
-基于 2.3.0-alpha.6（构建 13）之后的工作区源码，未打新包。下列结果不能套用到已归档的构建 13。
+**2.3.0-alpha.7（构建 14）** 首次提供同系统试验包。以下回环结果覆盖协议和合成事件。双 Windows、双 Mac 的实体键鼠和外接显示器均待实测。回退时退出两端程序，保留配对目录，重新打开[构建 13](https://github.com/Hero13rine/DualDesk/releases/tag/v2.3.0-alpha.6)。旧版同系统连接无法使用双向跨屏和单文件传输。
 
 在开发机仓库根目录运行 `./test-devices.sh --same-platform`。每组使用两套临时身份和本机回环地址。出现两条 `PASS V10 clipboard fallback` 和 Mac、Windows 各一条 `PASS … twins` 并正常退出即通过。测试不读写系统剪贴板，不向桌面投递输入，不切换显示器。
 

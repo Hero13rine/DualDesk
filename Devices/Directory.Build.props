@@ -2,8 +2,8 @@
   <!-- Devices only. Omit VersionSuffix for stable builds. Never reset DualDeskBuild. -->
   <PropertyGroup>
     <VersionPrefix>2.3.0</VersionPrefix>
-    <VersionSuffix>alpha.6</VersionSuffix>
-    <DualDeskBuild>13</DualDeskBuild>
+    <VersionSuffix>alpha.7</VersionSuffix>
+    <DualDeskBuild>14</DualDeskBuild>
     <FileVersion>$(VersionPrefix).$(DualDeskBuild)</FileVersion>
   </PropertyGroup>
 </Project>

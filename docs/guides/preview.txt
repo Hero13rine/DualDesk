@@ -1,12 +1,14 @@
 DualDesk · One workspace. Multiple computers.
 
-This preview pairs one Apple Silicon Mac (macOS 14+) with one Windows x64 PC.
+Use Windows x64 or Apple Silicon Mac (macOS 14+). Two Windows PCs or two
+Macs can test experimental input, clipboard and single-file sharing.
 Check BUILD.txt on both computers. Use the same release on a trusted LAN.
 The Mac app is ad hoc signed and not notarized. The Windows app is unsigned.
 Keep local input available on both computers. Pause other input sharing tools.
 The app interface is in Simplified Chinese.
 
-1. Extract both archives. Run DualDeskDevices.app and DualDeskDevices.exe.
+1. Extract the ZIP on each computer. Run DualDeskDevices.exe on Windows
+   or DualDeskDevices.app on Mac. Two PCs use the same Windows x64 ZIP.
 2. Open 添加设备 (Add device) on both. Choose the other computer on one side.
    Compare all 10 characters. Confirm on both only if they match.
 3. Turn on the same options on both sides. 文本剪贴板 shares newly copied text.
@@ -17,7 +19,7 @@ The app interface is in Simplified Chinese.
    no keys or buttons held. Try it in an empty text editor.
 5. Use 停止并断开 (Stop and disconnect) in the menu bar or system tray to stop.
    From the Mac, Control+Option+Esc stops Mac-initiated control. Press Esc
-   on Windows when controlling the Mac. Closing the window does not quit.
+   on the controlling Windows PC. Closing the window does not quit.
 
 To remove this pairing, unpair in Settings on each side. Quit both clients
 before switching builds. The separate 1.0 display utilities keep their own
@@ -25,18 +27,21 @@ configuration and pairing. This preview does not switch monitor inputs.
 
 DualDesk · 多台电脑，一个工作空间。
 
-适用于一台 Apple Silicon Mac（macOS 14 及以上）和一台 Windows x64 电脑。
+适用于 Windows x64 和 Apple Silicon Mac（macOS 14 及以上）。
+双 Windows 和双 Mac 可试用跨屏、剪贴板和单文件传输，暂不支持画中画和窗口控制区。
 核对两端 BUILD.txt，使用同一版。请在可信局域网试用，保留两端本机操作方式。
 Mac 为临时签名，未公证。Windows 未签名。先暂停其他共享键鼠工具。
 
-1. 分别解压，运行 DualDeskDevices.app 和 DualDeskDevices.exe。
+1. 两台 Windows 电脑使用同一份 Windows x64 压缩包，各自解压并运行
+   DualDeskDevices.exe。Mac 请解压 macOS 包并打开 DualDeskDevices.app。
 2. 两端打开「添加设备」，在一端选择对方。核对全部 10 位码，一致后分别确认。
+   看不到对方时，在「手动连接」输入另一台电脑添加页显示的局域网 IPv4 地址。
 3. 在两端打开相同的开关。文本和图片可单独开启，只同步新复制的内容。
    收到的内容会替换本机剪贴板。复制敏感信息前请关闭同步。
 4. 在两端打开「键鼠共享」，根据提示在 Mac 授予辅助功能权限。
    拖动屏幕组排好位置，松开按键和鼠标按钮后越过绿色接缝，在空白编辑器试用。
 5. 从菜单栏或托盘选择「停止并断开」即可停止。Mac 发起跨屏时可在 Mac 按
-   Control+Option+Esc，Windows 控制 Mac 时可在 Windows 按 Esc。
+   Control+Option+Esc，Windows 发起跨屏时在发起端按 Esc。
    关闭主窗口仍会共享。
 
 解除配对时在两台电脑的设置中分别移除对方。换版前先退出两端程序。

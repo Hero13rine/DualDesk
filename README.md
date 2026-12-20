@@ -23,20 +23,20 @@ Move the pointer across the edge of one screen and keep typing on the other comp
 
 ## Download
 
-**[2.3.0-alpha.6](https://github.com/Hero13rine/DualDesk/releases/tag/v2.3.0-alpha.6)** · Download both apps from the same preview. The interface is in Simplified Chinese.
+**[2.3.0-alpha.7](https://github.com/Hero13rine/DualDesk/releases/tag/v2.3.0-alpha.7)** · Use the same version on both computers. The interface is in Simplified Chinese.
 
 | Computer | Download |
 | --- | --- |
-| Apple Silicon Mac · macOS 14+ | [macOS arm64 ZIP](https://github.com/Hero13rine/DualDesk/releases/download/v2.3.0-alpha.6/DualDesk-2.3.0-alpha.6-macOS-arm64.zip) |
-| Windows · x64 | [Windows x64 ZIP](https://github.com/Hero13rine/DualDesk/releases/download/v2.3.0-alpha.6/DualDesk-2.3.0-alpha.6-Windows-x64.zip) |
+| Apple Silicon Mac · macOS 14+ | [macOS arm64 ZIP](https://github.com/Hero13rine/DualDesk/releases/download/v2.3.0-alpha.7/DualDesk-2.3.0-alpha.7-macOS-arm64.zip) |
+| Windows · x64 | [Windows x64 ZIP](https://github.com/Hero13rine/DualDesk/releases/download/v2.3.0-alpha.7/DualDesk-2.3.0-alpha.7-Windows-x64.zip) |
 
-The Mac app is ad hoc signed and unnotarized. The Windows app is unsigned. Check the [SHA-256 hashes](https://github.com/Hero13rine/DualDesk/releases/download/v2.3.0-alpha.6/SHA256SUMS.txt) before testing on a trusted LAN. Keep a way to control each computer locally.
+The Mac app is ad hoc signed and unnotarized. The Windows app is unsigned. Check the [SHA-256 hashes](https://github.com/Hero13rine/DualDesk/releases/download/v2.3.0-alpha.7/SHA256SUMS.txt) before testing on a trusted LAN. Keep a way to control each computer locally.
 
 Need hardware input switching? [Stable 1.0.0](https://github.com/Hero13rine/DualDesk/releases/tag/v1.0.0) is a separate utility for a [specific display setup](docs/guides/1.0.md#适用范围). It uses its own pairing and settings.
 
 ## Quick start
 
-Extract both archives. Open `DualDeskDevices.app` on the Mac and run `DualDeskDevices.exe` on Windows.
+**Two Windows PCs** can try the same Windows x64 ZIP. Extract it separately on both computers and run `DualDeskDevices.exe`. On Apple Silicon Macs, extract the macOS archive and open `DualDeskDevices.app`.
 
 1. **Pair once.** Open **添加设备** (Add device) on both computers. Select the other computer on one side. Compare all 10 characters of the code, then confirm on both sides if they match.
 2. **Choose what to share.** Enable the same controls on both computers. Try **文本剪贴板** (text) with a new copy, then paste on the other computer. Images (**图片剪贴板**) and input (**键鼠共享**) have separate switches.
@@ -73,6 +73,4 @@ DUALDESK_LOCAL_ONLY=1 ./build-devices.sh
 
 **Further reading in Chinese** · [User guide](docs/guides/devices.md) · [Implementation and tests](Devices/README.md) · [Architecture](docs/02_系统架构设计文档_SAD.md) · [Roadmap](docs/01_产品需求文档_PRD.md#交付顺序)
 
-**2.3.0-alpha.6 · Build 13** includes [picture-in-picture, manual handoff, local presets and single-file transfers](docs/guides/devices.md). With build 11 or later on both computers, picture updates wake the sender and yield to pending clipboard transfers. Older peers retain their original transfer limits. Build 13 drops delayed idle heartbeats on Mac while retaining the input timeout and key release safeguards. See the [roadmap](docs/releases.md#产品路线) and [validation notes](docs/validation-3.md).
-
-This development branch adds experimental Mac-to-Mac and Windows-to-Windows clipboard, file transfer and two-way keyboard and mouse sharing. [Loopback tests](docs/validation-3.md#同系统双机试验) cover both combinations. Physical pairs remain unverified. These changes are absent from the downloads.
+**2.3.0-alpha.7 · Build 14** adds experimental Windows-to-Windows and Mac-to-Mac sharing for keyboard and mouse, clipboard and single files. [Loopback tests](docs/validation-3.md#同系统双机试验) passed for both combinations. Physical pairs remain unverified. Picture-in-picture and window control pads require a Mac and a Windows PC. [Previous preview](https://github.com/Hero13rine/DualDesk/releases/tag/v2.3.0-alpha.6)

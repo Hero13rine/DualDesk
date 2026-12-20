@@ -2,6 +2,12 @@
 
 [English](README.md) · [简体中文](README.zh-CN.md) · [Versioning / 版本管理](docs/releases.md)
 
+## [2.3.0-alpha.7](https://github.com/Hero13rine/DualDesk/releases/tag/v2.3.0-alpha.7) · Pre-release / 预发布
+
+- Build 14 adds experimental two-way input and single-file transfers between two Windows PCs or two Macs. Both combinations passed loopback tests. Physical pairs remain unverified.
+- 构建 14 开放双 Windows 和双 Mac 测试。画板按本机和对方区分屏幕，双方开启后可交替跨屏，也可单独同步文本、图片或确认收发单文件。两种组合已通过回环测试，待实机验收。
+- 同系统连接旧版时保留剪贴板。画中画和窗口控制区仍限 Mac 与 Windows 组合。
+
 ## [2.3.0-alpha.6](https://github.com/Hero13rine/DualDesk/releases/tag/v2.3.0-alpha.6) · Pre-release / 预发布
 
 - Includes Windows screen viewing on Mac, local presets, manual handoff and confirmed single-file transfers up to 64 MiB.

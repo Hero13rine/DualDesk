@@ -23,20 +23,20 @@
 
 ## 下载
 
-**[2.3.0-alpha.6](https://github.com/Hero13rine/DualDesk/releases/tag/v2.3.0-alpha.6)** · 请在两台电脑上使用同一版预览包。应用界面为简体中文。
+**[2.3.0-alpha.7](https://github.com/Hero13rine/DualDesk/releases/tag/v2.3.0-alpha.7)** · 请在两台电脑上使用同一版预览包。应用界面为简体中文。
 
 | 电脑 | 下载 |
 | --- | --- |
-| Apple Silicon Mac · macOS 14 及以上 | [macOS arm64 压缩包](https://github.com/Hero13rine/DualDesk/releases/download/v2.3.0-alpha.6/DualDesk-2.3.0-alpha.6-macOS-arm64.zip) |
-| Windows · x64 | [Windows x64 压缩包](https://github.com/Hero13rine/DualDesk/releases/download/v2.3.0-alpha.6/DualDesk-2.3.0-alpha.6-Windows-x64.zip) |
+| Apple Silicon Mac · macOS 14 及以上 | [macOS arm64 压缩包](https://github.com/Hero13rine/DualDesk/releases/download/v2.3.0-alpha.7/DualDesk-2.3.0-alpha.7-macOS-arm64.zip) |
+| Windows · x64 | [Windows x64 压缩包](https://github.com/Hero13rine/DualDesk/releases/download/v2.3.0-alpha.7/DualDesk-2.3.0-alpha.7-Windows-x64.zip) |
 
-Mac 应用采用临时签名，未公证。Windows 程序未签名。请先核对 [SHA-256 校验值](https://github.com/Hero13rine/DualDesk/releases/download/v2.3.0-alpha.6/SHA256SUMS.txt)，在可信局域网内试用，并保留两端的本机操作方式。
+Mac 应用采用临时签名，未公证。Windows 程序未签名。请先核对 [SHA-256 校验值](https://github.com/Hero13rine/DualDesk/releases/download/v2.3.0-alpha.7/SHA256SUMS.txt)，在可信局域网内试用，并保留两端的本机操作方式。
 
 需要切换显示器输入源？[正式版 1.0.0](https://github.com/Hero13rine/DualDesk/releases/tag/v1.0.0) 适用于[特定显示器和接线](docs/guides/1.0.md#适用范围)，独立运行，配对和配置与新版分开。
 
 ## 快速开始
 
-分别解压两个安装包，在 Mac 打开 `DualDeskDevices.app`，在 Windows 运行 `DualDeskDevices.exe`。
+**两台 Windows 电脑**请使用同一份 Windows x64 压缩包，在两台电脑上分别解压并运行 `DualDeskDevices.exe`。Apple Silicon Mac 请解压 macOS 包并打开 `DualDeskDevices.app`。
 
 1. **配对一次。** 两端都打开「添加设备」，在一端选择对方。核对全部 10 位码，完全一致后分别确认。
 2. **按需共享。** 两端打开相同的开关。可以先只开「文本剪贴板」，新复制一段文字，在另一台电脑上粘贴。「图片剪贴板」和「键鼠共享」都能单独开关。
@@ -73,6 +73,4 @@ DUALDESK_LOCAL_ONLY=1 ./build-devices.sh
 
 [使用指南](docs/guides/devices.md) · [实现与测试](Devices/README.md) · [系统架构](docs/02_系统架构设计文档_SAD.md) · [产品规划](docs/01_产品需求文档_PRD.md#交付顺序)
 
-**2.3.0-alpha.6 · 构建 13** 包含[画中画、手动交接、本机场景与单文件发送](docs/guides/devices.md)。两端均使用构建 11 或更高版本时，画面就绪可唤醒发送端，有剪贴板数据待传时画面让出本轮。混用旧端时保留原传输限制。构建 13 的 Mac 端可丢弃排队过久的空闲心跳，仍保留输入超时和按键释放保护。详见[产品路线](docs/releases.md#产品路线)和[验证范围](docs/validation-3.md)。
-
-本开发分支增加了 Mac 与 Mac、Windows 与 Windows 之间的剪贴板、单文件和双向键鼠试验。两组均已做[本机回环验证](docs/validation-3.md#同系统双机试验)，尚未完成同系统双机实测。下载包不含这次适配。
+**2.3.0-alpha.7 · 构建 14** 开放双 Windows 和双 Mac 试用，支持双向跨屏、剪贴板和单文件传输。两种组合均已通过[本机回环测试](docs/validation-3.md#同系统双机试验)，仍待同系统双机实测。画中画和窗口控制区仍需一台 Mac 与一台 Windows 电脑。[上一预发布版](https://github.com/Hero13rine/DualDesk/releases/tag/v2.3.0-alpha.6)

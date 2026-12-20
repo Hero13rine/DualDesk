@@ -2,7 +2,7 @@
 
 [版本管理规范](#版本管理规范) · [更新记录 / Changelog](../CHANGELOG.md) · [English](../README.md) · [简体中文](../README.zh-CN.md) · [验收记录](validation-3.md)
 
-**Current source · 当前源码**　`2.3.0-alpha.6` · Build 13 · 文件协同开发版，[预发布下载](https://github.com/Hero13rine/DualDesk/releases/tag/v2.3.0-alpha.6)。2.3.0-alpha.5（构建 12）是 Mac 本地诊断副本，未对外分发。画面按负载调度，配对格式不变。2.3.0-alpha.3（构建 10）仅用于分段计时，含本地诊断，不能分发。
+**Current source · 当前源码**　`2.3.0-alpha.7` · Build 14 · 同系统双机试验版，[预发布下载](https://github.com/Hero13rine/DualDesk/releases/tag/v2.3.0-alpha.7)。上一个[构建 13](https://github.com/Hero13rine/DualDesk/releases/tag/v2.3.0-alpha.6)保留下载。2.3.0-alpha.5（构建 12）是 Mac 本地诊断副本，未对外分发。画面按负载调度，配对格式不变。2.3.0-alpha.3（构建 10）仅用于分段计时，含本地诊断，不能分发。
 
 **Available downloads · 已发布版本**　[1.0.0](guides/1.0.md) 是原显示器工具的正式版。[2.0.0-preview.1](https://github.com/Hero13rine/DualDesk/releases/tag/v2.0.0-preview.1) 是通用双机客户端的首个预览版，两者独立配对。2.1、2.2 用于归类已做的工作，没有补发同名版本。
 
@@ -86,5 +86,5 @@ The source tree targets file sharing in 2.3. The 2.1 screen features and 2.2 loc
 4. 发布获准后创建带注释的版本标签，只推送本次标签。预发布包在 GitHub 标记为 Pre-release，保留上一正式版的 Latest。上传后重新下载核验。已发布的标签与文件不覆盖，修复另发新版。
 
 ```sh
-./package-devices.sh v2.3.0-alpha.6
+./package-devices.sh v2.3.0-alpha.7
 ```
