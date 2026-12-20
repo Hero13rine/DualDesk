@@ -72,6 +72,7 @@ public sealed partial class Link
     }
     void EndInput()
     {
+        pictureControl=false;
         if (inputRequests && role == "R1")
         {
             if (request != "") answer = "-" + request;

@@ -2,6 +2,42 @@ using Devices;
 using System.Net;
 using System.Text.Json;
 
+if (Link.CaptureDelay(12,false)!=22 || Link.CaptureDelay(100,false)!=0 || Link.CaptureDelay(100,true)!=33 ||
+    Link.PictureBudget(200000,0,true,2,2)!=131072 || Link.PictureBudget(200000,0,true,2,1)!=65536 ||
+    Link.PictureBudget(200000,0,true,2,-1)!=0 || Link.PictureBudget(200000,0,true,-1,0)!=65536 ||
+    Link.PictureBudget(200000,0,false,-1,0)!=200000 || Link.PictureBudget(200000,131072,true,2,2)!=68928)
+    throw new Exception("picture pacing or negotiated block count");
+Console.WriteLine("PASS frame pacing, busy clipboard, shared burst limit and old peer fallback");
+var probeFrame=new byte[1024*1024];
+new Random(9).NextBytes(probeFrame);
+foreach(int budget in new[]{Link.PictureBudget(probeFrame.Length,0,false),Link.PictureBudget(probeFrame.Length,0,true)})
+{
+    using var channel=new SlowStream();
+    var output=new byte[probeFrame.Length];
+    long longest=0;
+    for(int offset=0;offset<probeFrame.Length;offset+=budget)
+    {
+        channel.SetLength(0);
+        var timer=System.Diagnostics.Stopwatch.StartNew();
+        await Link.WritePicture(channel,probeFrame.AsMemory(offset,budget),true,()=>true,default);
+        channel.WriteByte(42);
+        channel.Position=0;
+        if(!await Link.ReadPicture(channel,output.AsMemory(offset,budget),true,default) || channel.ReadByte()!=42)
+            throw new Exception("lost control boundary");
+        longest=Math.Max(longest,timer.ElapsedMilliseconds);
+    }
+    if(!probeFrame.SequenceEqual(output)) throw new Exception("picture corruption");
+    Console.WriteLine($"PASS simulated 512 KiB/s + 10 ms per block, budget={budget}, max control wait={longest} ms");
+}
+
+if(Link.PictureBudget(96000,65536,true)!=30464 || Link.PictureBudget(96000,0,true)!=65536 ||
+    Link.PictureBudget(96000,0,false)!=96000) throw new Exception("frame budget");
+foreach(int offset in new[]{-1,96000,int.MaxValue})
+{
+    try { Link.PictureBudget(96000,offset,true); throw new Exception("bad offset accepted"); }
+    catch(InvalidDataException) {}
+}
+
 string[] wpfImage = ["Bitmap","System.Drawing.Bitmap","System.Windows.Media.Imaging.BitmapSource"];
 if (!ClipboardFormats.TryClassify(wpfImage, out var isImage) || !isImage ||
     ClipboardFormats.TryClassify(wpfImage[1..], out _) ||
@@ -16,6 +52,32 @@ if (!ClipboardFormats.TryClassify(wpfImage, out var isImage) || !isImage ||
     !ClipboardFormats.TryClassify(["UnicodeText","Locale"],out var textIsImage) || textIsImage)
     throw new Exception("Windows clipboard format regression");
 Console.WriteLine("PASS Windows WPF bitmap aliases, standalone aliases, unknown, file and sensitive formats");
+
+// A stop between TLS writes must not consume the next file or clipboard header.
+foreach(var (abortable,blocks) in new[]{(false,3),(true,3),(true,0),(true,1),(true,2)})
+{
+    byte[] frame=new byte[2*65536+13];
+    Array.Fill(frame,(byte)37);
+    using var wire=new MemoryStream();
+    int permits=blocks;
+    await Link.WritePicture(wire,frame,abortable,()=>permits-->0,default);
+    if (!abortable && !wire.ToArray().SequenceEqual(frame)) throw new Exception("legacy frame changed");
+    if (blocks<3 && wire.Length!=blocks*65537+1) throw new Exception("data after revocation");
+    wire.WriteByte(99);
+    wire.Position=0;
+    var output=new byte[frame.Length];
+    bool complete=await Link.ReadPicture(wire,output,abortable,default);
+    if (complete!=(blocks==3) || complete && !output.SequenceEqual(frame) || wire.ReadByte()!=99)
+        throw new Exception("frame boundary after stop");
+}
+foreach(var invalid in new byte[][]{[2],[1,5]})
+{
+    try {
+        await Link.ReadPicture(new MemoryStream(invalid),new byte[4],true,default);
+        throw new Exception("invalid frame accepted");
+    } catch(Exception e) when(e is EndOfStreamException or InvalidDataException) {}
+}
+Console.WriteLine("PASS cancelled picture before and between blocks, next message, invalid blocks and legacy payload");
 
 var pc = new Peer("B","Same","192.0.2.1",new string('A',64));
 var hint = Link.Hint(pc,"B",150);
@@ -85,6 +147,230 @@ try
         }
         throw new Exception(label);
     }
+    {
+        int opened=0,closed=0,frames=0;
+        using var mac=new Link(Path.Combine(root.FullName,"view"),IPAddress.Loopback,"Mac",49711,49712,sender:true);
+        using var win=new Link(Path.Combine(root.FullName,"source"),IPAddress.Loopback,"PC",49712,49711,
+            receiver:new InputSink(_=>true){Desktop=()=>(1280,720)},capture:m=>{
+                Interlocked.Increment(ref opened);
+                return new TestScreen(()=>Interlocked.Increment(ref closed));
+            });
+        string mid=mac.View().Id,wid=win.View().Id;
+        foreach(var node in new[]{mac,win}) {
+            node.Run(new("screens",JsonSerializer.Serialize(new[]{rect})));
+            node.Run(new("add"));
+        }
+        win.Run(new("pair","127.0.0.1"));
+        await Eventually(()=>mac.View().Code!="" && mac.View().Code==win.View().Code,"picture pairing");
+        foreach(var node in new[]{mac,win}) node.Run(new("yes","",node.View().Ticket));
+        await Eventually(()=>mac.View().CanPicture && mac.View().Board!=null,"picture capability");
+        mac.Frame+=frame=>{
+            if (frame.Bytes.Length==96000 && frame.Bytes[0]==7 && frame.Bytes[^1]==93) Interlocked.Increment(ref frames);
+        };
+        async Task<string> Ask() {
+            mac.Run(new("watch",rect.Key,wid));
+            var token=mac.View().Picture.Token;
+            await Eventually(()=>win.View().Picture?.Token==token,"specific screen request");
+            return token;
+        }
+        mac.Run(new("watch","missing",wid));
+        if(mac.View().Picture!=null) throw new Exception("unknown screen");
+        var firstPicture=await Ask();
+        win.Run(new("closePicture",firstPicture,mid));
+        await Eventually(()=>mac.View().Picture==null && opened==0,"reject without capture");
+        var second=await Ask();
+        win.Run(new("showScreen",firstPicture,mid));
+        if(win.View().Picture.Live) throw new Exception("stale approval");
+        win.Run(new("showScreen",second,mid));
+        await Eventually(()=>frames==1 && !mac.View().InputWanted && !win.View().InputWanted,"read-only frame");
+        await Task.Delay(400);
+        if(frames!=1) throw new Exception("unbounded display queue");
+        mac.Run(new("displayed",second,wid));
+        await Eventually(()=>frames==2,"display credit");
+        mac.Run(new("controlPicture",second,wid));
+        await Eventually(()=>win.View().InputRequest!="","separate picture input request");
+        win.Run(new("acceptInput",win.View().InputRequest,mid));
+        await Eventually(()=>mac.View().InputSession!="","picture control");
+        mac.Run(new("closePicture",second,wid));
+        await Eventually(()=>closed==1 && !mac.View().InputWanted && !win.View().InputWanted,"close releases control and camera");
+        var third=await Ask();
+        win.Run(new("showScreen",third,mid));
+        await Eventually(()=>frames==3,"new stream");
+        win.Run(new("deny","发送屏幕画面",mid));
+        await Eventually(()=>mac.View().Picture==null && closed==2,"revoke screen grant");
+        var fourth=await Ask();
+        win.Run(new("showScreen",fourth,mid));
+        await Eventually(()=>frames==4,"screen restored");
+        win.Run(new("screens","[]"));
+        await Eventually(()=>mac.View().Picture==null && closed==3,"screen removed stops capture");
+        win.Run(new("screens",JsonSerializer.Serialize(new[]{rect})));
+        await Eventually(()=>mac.View().Board!=null,"topology restored");
+        var fifth=await Ask();
+        win.Run(new("showScreen",fifth,mid));
+        await Eventually(()=>frames==5,"new approval");
+        mac.Run(new("stop"));
+        await Eventually(()=>closed==4 && win.View().Picture==null,"disconnect releases screen");
+        mac.Run(new("connect","",wid));
+        await Eventually(()=>mac.View().CanPicture && mac.View().Picture==null && win.View().Picture==null,"reconnect without capture");
+        await Eventually(()=>mac.View().Handoff!=null && win.View().Handoff!=null,"manual handoff negotiated");
+        mac.Run(new("bindDisplay","missing|HDMI 1",wid));
+        if(mac.View().Handoff.Local!="") throw new Exception("bound unknown output");
+        mac.Run(new("bindDisplay",rect.Key+"|HDMI 1",wid));
+        win.Run(new("bindDisplay",rect.Key+"|DP 2",mid));
+        await Eventually(()=>win.View().Handoff.Remote=="HDMI 1" && mac.View().Handoff.Remote=="DP 2","two independent interface labels");
+        async Task ExchangeDisplay(Link destination,Link source,bool cancel) {
+            destination.Run(new("takeDisplay",destination.View().Handoff.RemoteId,source.View().Id));
+            await Eventually(()=>source.View().Handoff?.Phase=="offer","request requires return path");
+            var token=source.View().Handoff.Token;
+            destination.Run(new("seenDisplay",token,source.View().Id));
+            source.Run(new("allowDisplay","stale",destination.View().Id));
+            if(destination.View().Handoff.Phase!="ask" || source.View().Handoff.Phase!="offer") throw new Exception("premature confirmation");
+            source.Run(new(cancel?"cancelDisplay":"allowDisplay",token,destination.View().Id));
+            if(!cancel) {
+                await Eventually(()=>destination.View().Handoff?.Phase=="switch","manual input guidance");
+                destination.Run(new("seenDisplay",token,source.View().Id));
+            }
+            await Eventually(()=>destination.View().Handoff?.Phase=="" && source.View().Handoff?.Phase=="" &&
+                source.View().Handoff.Note.Contains(cancel?"未知":"人工确认"),"bilateral completion or cancellation");
+        }
+        await ExchangeDisplay(mac,win,true);
+        await ExchangeDisplay(mac,win,false);
+        await ExchangeDisplay(win,mac,false);
+        mac.Run(new("takeDisplay",mac.View().Handoff.RemoteId,wid));
+        await Eventually(()=>win.View().Handoff.Phase=="offer","pending handoff");
+        win.Run(new("screens",JsonSerializer.Serialize(new[]{rect with {W=1600}})));
+        await Eventually(()=>mac.View().Handoff?.Local=="" && win.View().Handoff?.Local=="" &&
+            mac.View().Handoff.Phase=="" && win.View().Handoff.Phase=="","topology invalidates both bindings");
+        void SaveScene(Scene item) => mac.Run(new("saveScene",JsonSerializer.Serialize(item),wid));
+        SceneReview Review(Scene item) {
+            mac.Run(new("previewScene",item.Id,wid));
+            return mac.View().Review;
+        }
+        void Apply(SceneReview plan) => mac.Run(new("applyScene",plan.Token,wid));
+        SaveScene(new("","阅读","对方","推荐","推荐","关闭","发送","推荐","推荐"));
+        var reading=mac.View().Scenes.Single();
+        SaveScene(reading with {Id=""});
+        if (mac.View().Scenes.Length!=1 || win.View().Scenes.Length!=0 || mac.View().Wanted.Length!=0)
+            throw new Exception("preset leaked or auto applied");
+        var blocked=Review(reading);
+        if(!blocked.Summary.Contains("音频 · 发送") || !blocked.Summary.Contains("应用窗口 · 发送") ||
+           !blocked.Summary.Contains("缺少")) throw new Exception("recommendation or grant");
+        Apply(blocked);
+        if(mac.View().Wanted.Length!=0 || mac.View().InputWanted) throw new Exception("preset elevated permissions");
+        mac.Run(new("allow","发送文本",wid));
+        var staleScene=Review(reading);
+        mac.Run(new("deny","发送文本",wid));
+        Apply(staleScene);
+        if(!mac.View().SceneNotice.Contains("重新预览")) throw new Exception("stale plan");
+        SaveScene(reading with {Name="专注",Text="发送",Keys="保持",Main="本机",Audio="关闭"});
+        var focus=mac.View().Scenes.Single();
+        if(focus.Id!=reading.Id || focus.Name!="专注" || !Review(focus).Summary.Contains("音频 · 关闭"))
+            throw new Exception("rename or explicit off");
+        mac.Run(new("allow","发送文本",wid));
+        win.Run(new("allow","接收文本",mid));
+        win.Run(new("share","接收文本",mid));
+        Apply(Review(focus));
+        await Eventually(()=>mac.View().Sharing.Count==1 && win.View().Sharing.Count==1,"approved one-way preset");
+        var held=mac.View().Sharing["发送文本"];
+        SaveScene(focus with {Id="",Name="音频",Text="保持",Images="保持",Audio="接收"});
+        Apply(Review(mac.View().Scenes.Last()));
+        if(mac.View().Sharing["发送文本"]!=held || mac.View().Scenes.Length!=2) throw new Exception("unrelated session restarted");
+        mac.Run(new("deleteScene",focus.Id,wid));
+        if(mac.View().Scenes.Length!=1 || mac.View().Sharing["发送文本"]!=held) throw new Exception("delete changed session");
+        var sound=mac.View().Scenes.Single();
+        SaveScene(sound with {Main="本机",Keys="推荐",Audio="关闭"});
+        var mainPlan=Review(mac.View().Scenes.Single());
+        if(!mainPlan.NeedsInput || !mainPlan.Summary.Contains("→ 发送")) throw new Exception("main recommends correct direction");
+        Apply(mainPlan);
+        if(!mac.View().Peers.Single().AutoInput || mac.View().Peers.Single().AutoReverse ||
+            mac.View().Sharing["发送文本"]!=held) throw new Exception("main changed unrelated clipboard");
+        SaveScene(sound with {Main="对方",Keys="关闭",Audio="关闭"});
+        var off=Review(mac.View().Scenes.Single());
+        if(off.NeedsInput || !off.Summary.Contains("→ 关闭")) throw new Exception("explicit off");
+        Apply(off);
+        if(mac.View().Peers.Single().AutoInput) throw new Exception("keyboard remained enabled");
+        Console.WriteLine("PASS scene main changes only recommended items and preserves clipboard");
+        var last=Review(mac.View().Scenes.Single());
+        mac.Run(new("stop"));
+        mac.Run(new("connect","",wid));
+        await Eventually(()=>mac.View().Modern && mac.View().Scenes.Length==1 && mac.View().Review==null,"local scene survives reconnect without review");
+        Apply(last);
+        if(mac.View().Review!=null) throw new Exception("review replay");
+        await Eventually(()=>mac.View().CanFiles && win.View().CanFiles,"file capability");
+        var dir=Directory.CreateDirectory(Path.Combine(root.FullName,"synthetic")).FullName;
+        var sourcePath=Path.Combine(dir,"样本.bin");
+        var destPath=Path.Combine(dir,"received.bin");
+        byte[] payload=new byte[240003];
+        new Random(34).NextBytes(payload);
+        File.WriteAllBytes(sourcePath,payload);
+        async Task<string> OfferFile(Link from,Link to) {
+            from.Run(new("offerFile",sourcePath,to.View().Id));
+            await Eventually(()=>to.View().TransferFile?.Phase=="wait","file requires local destination");
+            return to.View().TransferFile.Token;
+        }
+        void AcceptFile(Link to,Link from,string token,string path) =>
+            to.Run(new("acceptFile",token,from.View().Id,System.Text.Encoding.UTF8.GetBytes(path)));
+        foreach(var (from,to) in new[]{(mac,win),(win,mac)}) {
+            var fileToken=await OfferFile(from,to);
+            AcceptFile(to,from,"expired",destPath);
+            AcceptFile(to,from,fileToken,sourcePath);
+            if(to.View().TransferFile.Phase!="wait" || File.Exists(destPath)) throw new Exception("overwrite or stale");
+            AcceptFile(to,from,fileToken,destPath);
+            await Eventually(()=>from.View().FileMessage.Contains("校验并保存") && to.View().TransferFile==null,"verified file copy");
+            if(!File.ReadAllBytes(destPath).SequenceEqual(payload) || !File.ReadAllBytes(sourcePath).SequenceEqual(payload))
+                throw new Exception("file content");
+            File.Delete(destPath);
+        }
+        var rejectFile=await OfferFile(mac,win);
+        win.Run(new("cancelFile",rejectFile,mid));
+        await Eventually(()=>mac.View().TransferFile==null && !File.Exists(destPath),"decline without creating file");
+        var modified=await OfferFile(mac,win);
+        File.WriteAllBytes(sourcePath,[]);
+        AcceptFile(win,mac,modified,destPath);
+        await Eventually(()=>win.View().TransferFile==null && !File.Exists(destPath),"changed source rejected");
+        var emptyFile=await OfferFile(mac,win);
+        AcceptFile(win,mac,emptyFile,destPath);
+        await Eventually(()=>mac.View().TransferFile==null && File.Exists(destPath) && new FileInfo(destPath).Length==0,"empty file");
+        File.Delete(destPath);
+        File.WriteAllBytes(sourcePath,new byte[2*1024*1024]);
+        var raceToken=await OfferFile(mac,win);
+        AcceptFile(win,mac,raceToken,destPath);
+        await Eventually(()=>win.View().TransferFile?.Offset>0,"write before target conflict");
+        File.WriteAllBytes(destPath,[42]);
+        await Eventually(()=>mac.View().TransferFile==null && win.View().TransferFile==null &&
+            File.ReadAllBytes(destPath).SequenceEqual(new byte[]{42}) && !Directory.EnumerateFiles(dir,"*.part").Any(),
+            "new target after acceptance is preserved");
+        File.Delete(destPath);
+        var fakeLink=Path.Combine(dir,"alias.dat");
+        File.CreateSymbolicLink(fakeLink,sourcePath);
+        foreach(var rejected in new[]{dir,fakeLink})
+        {
+            mac.Run(new("offerFile",rejected,wid));
+            if(mac.View().TransferFile!=null) throw new Exception("non-regular source");
+        }
+        using(var oversized=File.Create(sourcePath)) oversized.SetLength(64L*1024*1024+1);
+        mac.Run(new("offerFile",sourcePath,wid));
+        if(mac.View().TransferFile!=null) throw new Exception("oversized source");
+        Console.WriteLine("PASS directory, symlink and size restrictions");
+        File.WriteAllBytes(sourcePath,new byte[8*1024*1024]);
+        foreach(var action in new[]{"cancelFile","deny","stop"}) {
+            var part=await OfferFile(mac,win);
+            AcceptFile(win,mac,part,destPath);
+            await Eventually(()=>win.View().TransferFile?.Offset>0,"partial write");
+            mac.Run(new(action,action=="deny"?"发送文件":part,wid));
+            await Eventually(()=>win.View().TransferFile==null && !File.Exists(destPath) &&
+                !Directory.EnumerateFiles(dir,"*.part").Any(),"no residue after "+action);
+        }
+        mac.Run(new("connect","",wid));
+        await Eventually(()=>mac.View().CanFiles && win.View().CanFiles && win.View().TransferFile==null,"reconnect without file replay");
+        if(!mac.View().FileMessage.Contains("中断") || !win.View().FileMessage.Contains("中断"))
+            throw new Exception("lost interruption notice on reconnect");
+        Console.WriteLine("PASS same-peer reconnect keeps interruption notice without replay");
+        mac.Run(new("forget","",wid));
+        if(mac.View().Scenes.Length!=0) throw new Exception("forgotten peer retained scenes");
+        Console.WriteLine("PASS scene isolation, permission revocation, recommendation, overrides, rename, delete and review invalidation");
+    }
+    if(args is ["--collaboration"]) return;
     string savedToken="";
     for(int launch=0;launch<3;launch++)
     {
@@ -153,6 +439,7 @@ try
         newer.Run(new("trustBoth","",newer.View().Ticket));
         older.Run(new(version==8?"trust":"yes","",older.View().Ticket));
         await Eventually(()=>m.View().InputAvailable && w.View().InputAvailable,test+" input negotiated");
+        if(m.View().CanFiles || w.View().CanFiles || m.View().CanPicture || w.View().CanPicture) throw new Exception("legacy picture");
         if(version==9) {
             await Eventually(()=>older.View().PadBlocked && older.View().ReverseAvailable && !older.View().CanFit,
                 test+" one-sided sharing reports pad unavailable on first connection");
@@ -778,7 +1065,8 @@ try
     a.Run(new("input","enter,0,0",lost));
     a.Run(new("input","key,65,1",lost));
     await Until(()=>b.View().Across && events.Last()==new Stroke("key",65,1),"held key before Mac capture loss");
-    a.Run(new("captureLost",lost,bid));
+    a.Run(new("captureLost",lost,bid,[4]));
+    if(!a.View().LastStop.Contains("主线程排队超时")) throw new Exception("lost Mac queue diagnosis");
     await Until(()=>a.View().Shared && a.View().InputSession!=lost && a.View().InputSession==b.View().ReverseToken &&
         a.View().Peers.Single() is {AutoInput:true,AutoReverse:true} && !b.View().Across &&
         events.Last()==new Stroke("key",65,0),"Mac interruption releases and restores neutral session");
@@ -802,3 +1090,18 @@ try
         b.View().Online == "", "incompatible version fails closed");
 }
 finally { root.Delete(true); }
+
+sealed class TestScreen(Action close) : IPictureSource
+{
+    public byte[] Next() { var b=new byte[96000]; b[0]=7; b[^1]=93; return b; }
+    public void Dispose() => close();
+}
+
+sealed class SlowStream : MemoryStream
+{
+    public override async ValueTask WriteAsync(ReadOnlyMemory<byte> data,CancellationToken ct=default)
+    {
+        if(data.Length>1) await Task.Delay(10+data.Length*1000/524288,ct);
+        await base.WriteAsync(data,ct);
+    }
+}

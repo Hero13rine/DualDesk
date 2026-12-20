@@ -93,7 +93,7 @@ public sealed partial record Desk(MonitorRect[] Source, MonitorRect[] Target, Of
 public sealed partial class Link
 {
     // Sent only on changes, in the existing permission round after V5 negotiation.
-    sealed record DeskUpdate(MonitorRect[] Screens, string Key, Offset? Location, int Identify, int Edit, bool Ready, string FitSide="");
+    sealed record DeskUpdate(MonitorRect[] Screens, string Key, Offset? Location, int Identify, int Edit, bool Ready, string FitSide="", ExchangeState? Handoff=null);
     bool canFit;
     MonitorRect[] monitors = [], otherScreens = [];
     Desk? desk;
@@ -107,6 +107,7 @@ public sealed partial class Link
 
     void ClearDesk()
     {
+        partner=null; ClearHandoff(); cancelled="";
         aligned=false;
         desk=null;
         otherScreens=[];
@@ -115,6 +116,8 @@ public sealed partial class Link
     }
     void Rebuild()
     {
+        EndPicture();
+        partner=null; ClearHandoff();
         ResetShared();
         if (macEdge) { StopReverse(); restoreReverse=true; }
         if (edge!="" || requestedEdge!="") EndInput();
@@ -192,6 +195,7 @@ public sealed partial class Link
             if (!matches) dirty=true;
             aligned=matches;
         }
+        ReadHandoff(update.Handoff);
         receivedEdit=update.Edit;
         Publish();
     }

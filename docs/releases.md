@@ -1,30 +1,90 @@
 # Versioning · 版本与发布
 
-[Release history / 更新记录](../CHANGELOG.md) · [English](../README.md) · [简体中文](../README.zh-CN.md)
+[版本管理规范](#版本管理规范) · [更新记录 / Changelog](../CHANGELOG.md) · [English](../README.md) · [简体中文](../README.zh-CN.md) · [验收记录](validation-3.md)
 
-**Choose by workflow.** Use the 2.0 preview for keyboard, mouse and clipboard sharing. Keep stable 1.0 for monitor switching and picture-in-picture. The two apps use separate identity stores and cannot pair with one another.
+**Current source · 当前源码**　`2.3.0-alpha.6` · Build 13 · 文件协同开发版，[预发布下载](https://github.com/Hero13rine/DualDesk/releases/tag/v2.3.0-alpha.6)。2.3.0-alpha.5（构建 12）是 Mac 本地诊断副本，未对外分发。画面按负载调度，配对格式不变。2.3.0-alpha.3（构建 10）仅用于分段计时，含本地诊断，不能分发。
 
-**按使用场景选版本。** 双向键鼠和剪贴板使用 2.0 预览版，显示器交接和画中画仍用 1.0 正式版。两者分别配对，不能互相连接。新客户端改变了配对、配置和操作方式，因此使用新的主版本号。
+**Available downloads · 已发布版本**　[1.0.0](guides/1.0.md) 是原显示器工具的正式版。[2.0.0-preview.1](https://github.com/Hero13rine/DualDesk/releases/tag/v2.0.0-preview.1) 是通用双机客户端的首个预览版，两者独立配对。2.1、2.2 用于归类已做的工作，没有补发同名版本。
 
-| Identifier / 标识 | Meaning / 含义 |
+The source tree targets file sharing in 2.3. The 2.1 screen features and 2.2 local presets are included in this development line. The existing 1.0 release and 2.0 preview keep their original tags and downloads.
+
+## 产品路线
+
+今后用产品版本安排开发、验收和发布。旧阶段号仅用于查找历史记录，功能编号沿用 [PRD](01_产品需求文档_PRD.md#交付顺序)。一行代表一个功能范围，是否发布以[更新记录](../CHANGELOG.md)和实际标签为准。
+
+| 产品线 | 主题 | 原开发阶段 | 对应能力和进度 |
+| --- | --- | --- | --- |
+| 2.0 | 双机基础 | 0–2、3.1–3.3.6 | P01–P03、F03、F07。配对与权限、双向键鼠、布局、文本和图片已有预览包 |
+| 2.1 | 屏幕协同 | 3.4、3.5 | F05 画中画、F06 手动交接已进入开发版。外接屏交接待验，自动切源仍走 1.0 的适用路径 |
+| 2.2 | 场景与配置 | 3.6 | S01、S02。本地预设、方向推荐和逐项覆盖已进入开发版，跨机配置同步后置 |
+| **2.3** | **文件协同** | 4 | F02、F03。已支持单文件收发和拖入设备页，正在验证并发稳定性。下一步做文件粘贴，再扩展多文件、目录和跨应用拖放 |
+| 2.4 | 音频共享 | 5 | F04。计划验证定向传输、混音、换向与异常恢复 |
+| 2.5 | 应用窗口 | 6 | F01。先验收单窗口投送，再分项验证交互、原屏恢复与跨屏拖动。早期试验可并行 |
+
+### 2.3 接下来的工作
+
+1. 构建 13 区分空闲心跳积压与过期操作。继续验证动态画面下的键鼠延迟、持续弱网、大图片和断线重连。
+2. 实现 F03 文件粘贴。只在粘贴时通过 F02 请求内容，核对接收位置、同名处理、取消和权限。
+3. 分别验收多文件、目录、文件管理器与应用内拖放。明确本轮支持的目标应用和限制，再评估进入 beta 的条件。外接屏实测单独跟踪。
+
+## 版本管理规范
+
+**本节是 DualDesk 通用客户端的项目约束。** 维护者和自动化代理在规划、交付测试包及发布时均须遵守。产品范围以[产品路线](#产品路线)为准，当前构建版本以 [Devices/Directory.Build.props](../Devices/Directory.Build.props) 为准。1.0 工具保留独立的构建和版本配置。
+
+### 如何确定版本号
+
+规划和交接用产品线加功能名，例如「2.3 文件协同」。测试、部署、问题报告和回退必须写完整版本号及构建号，例如 `2.3.0-alpha.1`（构建 8）。旧阶段号仅供追溯，不再分配新的 `preview.N`。功能并入后续版本时，保留原始记录，不补造历史发布。
+
+| 变更 | 编号规则 | 示例 |
+| --- | --- | --- |
+| 仅修改文档、日常开发或复测同一产物 | 无需升版，不额外分配构建号 | 本次文档调整仍为构建 8 |
+| 同一预发布阶段交付新包 | 保持目标产品号，后缀序号递增 | `2.3.0-alpha.1` → `2.3.0-alpha.2` |
+| 已发布正式版的兼容修复 | 补丁位递增 | `2.3.0` → `2.3.1` |
+| 新增兼容功能，进入下一产品线 | 次版本递增，补丁位归零 | `2.3.0` → `2.4.0-alpha.1` |
+| 引入不兼容的产品变更 | 主版本递增，次版本和补丁位归零，说明迁移与回退影响 | `2.x` → `3.0.0-alpha.1` |
+
+### 何时可以进入下一阶段
+
+| 阶段 | 必须满足的条件 |
 | --- | --- |
-| `v2.0.0-preview.1` | Product tag for the first 2.0 preview. 首个 2.0 预览版。后续预览递增末位，正式发布时去掉预览后缀。 |
-| `v1.0.0` | Stable release for the [original display setup](guides/1.0.md). 新版预览期间继续保留 Latest。 |
-| `3.3.6` | Planning milestone. 研发阶段号，仅用于需求、设计和历史验证。 |
-| `V10` | Input protocol revision. 键鼠协议按实际兼容性协商，独立于产品版本。 |
+| `alpha.N` 开发版 | 明确本轮功能范围，列出已实现项、验证缺口和已知问题。功能仍在开发或关键验证尚未完成时留在此阶段 |
+| `beta.N` 测试版 | 本轮承诺的主要流程可用，已完成基本双机验证，已知限制写入验收记录 |
+| `rc.N` 发布候选版 | 交付范围已冻结，相关回归、双机验收和回退检查均通过 |
+| 正式版 | 候选版达到约定验收条件，阻塞发布的问题已解决。去掉预发布后缀，复核最终产物，获准后发布 |
 
-The historical tag [devices-v3.3.6-preview](https://github.com/Hero13rine/DualDesk/tree/devices-v3.3.6-preview) predates the PR #2 fixes. Keep it for reproducibility. 历史标签保留原指向，不能用它替代审计修复后的预览包。
+同一目标版本内按 `alpha` → `beta` → `rc` → 正式版推进。每次更换目标版本或进入新阶段，预发布序号 N 从 1 开始。**不得仅凭构建次数或日期晋级。** 缺失硬件或授权时，记录待测项目并继续独立工作。若缺口属于当前阶段的必要验收项，补测通过前不得晋级。
+
+### 每次交付必须核对
+
+1. **统一编号。** 只在版本属性文件中设置 `VersionPrefix` 和 `VersionSuffix`，正式版省略后缀字段。每份新的双端交付共用一个递增的 `DualDeskBuild`，跨阶段、跨产品版本都不重置。重新分发原包沿用原编号和校验值。协议版本独立协商，不凭产品号或构建号判断功能权限。
+2. **同步文档。** 更新本页当前源码版本、[英文首页](../README.md)、[中文首页](../README.zh-CN.md)和[更新记录](../CHANGELOG.md)。功能范围或设计变化时同步 PRD、SAD 和使用指南。未发布的包标明“未发布”，保留现有下载链接。
+3. **验证两端。** 运行 [`./test-versions.sh`](../test-versions.sh)，失败时先修复再交付。对照上一次交付核对构建号递增，检查 Mac 的 `DualDeskVersion`、`CFBundleVersion` 和 Windows 的产品版本、`FileVersion` 第四段。脚本检查版本格式、项目属性和文档引用，实际产物与晋级条件须另外核实。
+4. **留下证据和回退路径。** 在[验收记录](validation-3.md)分列自动化、模拟、回环、双机和外接屏结果，保留失败、未测项与复测结论。按完整版本归档，记录校验值。部署时保留旧包和配对配置，分别说明已构建、已复制、已启动和已验证的状态。
+5. **保护发布历史。** 本地构建和部署不自动创建标签或对外发布。按[维护者发布流程](#维护者发布流程)获准后使用 `v<完整版本号>` 标签。既有标签和已交付文件不得改写或覆盖，修复后另发新版本。
+
+## 历史版本对照
+
+原文件、标签、校验值及验收记录保留原名。新版本不再沿用 `preview.N`。下表中的产品线只标注功能归属。
+
+| 原版本 | 构建号 | 产品线 | 内容 | 状态 |
+| --- | ---: | --- | --- | --- |
+| 2.0.0-preview.1 | 1 | 2.0 | 双机协同基础 | 已发布预览版 |
+| 2.0.0-preview.2 | 2 | 2.1 | Windows 屏幕到 Mac 浮窗 | 本地快照 |
+| 2.0.0-preview.3 | 3 | 2.1 | 手动显示器交接 | 本地快照 |
+| 2.0.0-preview.4 | 4 | 2.2 | 本机场景与主力机推荐 | 本地快照 |
+| 2.0.0-preview.5 | 5 | 2.3 | 单文件选择器与接收确认 | 本地快照 |
+| 2.0.0-preview.6 | 6 | 2.3 | 设备页单文件拖入 | 本地快照 |
+| 2.0.0-preview.7 | 7 | 2.3 | 画面中止与文件传输隔离、重连提示、绑定按钮状态 | 本地快照 |
+
+[devices-v3.3.6-preview](https://github.com/Hero13rine/DualDesk/tree/devices-v3.3.6-preview) 早于 PR #2 的审查修复。它是历史开发标签，未对应 3.x 产品发布。
 
 ## 维护者发布流程
 
-1. 从最新 `main` 新建短期分支。每个 PR 只处理一个主题，已合并的分支不再叠加新版本。通过 PR 将改动合入 `main`。
-2. 在发布 PR 中更新 [Devices/Directory.Build.props](../Devices/Directory.Build.props) 的产品版本和递增构建号，同时更新两份首页的下载链接与[更新记录](../CHANGELOG.md)。不兼容的产品变更升主版本，兼容功能升次版本，兼容修复升补丁版本。旧的 `package.sh` 只用于 1.0。
-3. 在干净的 Apple Silicon Mac 检出目录验证候选提交。合并后在实际合并提交重新运行下列命令，参数换成本次标签。需要 Swift 命令行工具、.NET 10 SDK 和 Python 3。脚本只在本地构建，不部署、不推送。
-4. 核对 `build/dist/<版本>/` 内两个压缩包、签名说明和 `SHA256SUMS.txt`。两端应包含 [LICENSE](../LICENSE) 和[第三方声明](../THIRD_PARTY_NOTICES.md)。新增或升级依赖时，按实际分发内容核对来源与许可，同步更新声明和[打包检查](../scripts/package-notices.py)。解压后对照 `BUILD.txt` 的提交号与版本，确认两端一致。分别记录合成测试与双机实测的范围。
-5. 发布获准后，为通过验证的合并提交创建带注释的 `v<版本>` 标签，只推送本次标签。预览版在 GitHub 标记为 Pre-release，保留上一正式版的 Latest。上传校验文件和两端压缩包后，从发布页重新下载核对。已发布的标签与文件不覆盖，修复另发新版。
+1. 从最新 `main` 新建短期分支。按[版本管理规范](#版本管理规范)确定目标版本和交付范围，完成编号、文档及版本检查。
+2. 在干净的 Apple Silicon Mac 检出目录验证候选提交。通过 PR 合并到 `main` 后，在实际合并提交重新打包。需要 Swift 命令行工具、.NET 10 SDK 和 Python 3。运行下方命令，参数换成本次标签。脚本仅在本地构建和验证。旧的 `package.sh` 只用于 1.0。
+3. 核对 `build/dist/<版本>/` 的两个压缩包、签名说明和 `SHA256SUMS.txt`。按[第三方声明](../THIRD_PARTY_NOTICES.md)和[打包检查](../scripts/package-notices.py)核对两端的 LICENSE 及依赖许可。解压后对照两端 `BUILD.txt` 的版本、构建号与提交号。分开记录模拟、回环、双机和外接屏实测，保留未通过项目。按[使用指南](guides/devices.md#本地候选构建与回退)验证回退。
+4. 发布获准后创建带注释的版本标签，只推送本次标签。预发布包在 GitHub 标记为 Pre-release，保留上一正式版的 Latest。上传后重新下载核验。已发布的标签与文件不覆盖，修复另发新版。
 
 ```sh
-./package-devices.sh v2.0.0-preview.1
+./package-devices.sh v2.3.0-alpha.6
 ```
-
-产品版本由 .NET 项目和 macOS 构建脚本共用。Mac 的 `CFBundleShortVersionString` 只存数字，完整预览号见菜单和 `DualDeskVersion`。Windows 的产品版本附带提交号。反馈时请提供菜单版本、系统和复现步骤，不要上传配对文件、剪贴板内容或私钥。

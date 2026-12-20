@@ -29,7 +29,7 @@ static class ScreenService
     [DllImport("user32.dll",CharSet=CharSet.Unicode)]
     static extern bool EnumDisplayDevices(string name,int index,ref DeviceInfo data,int flags);
 
-    static string Identity(string name)
+    static string Identity(string name,bool strict)
     {
         for(int i=0;i<32;i++)
         {
@@ -37,18 +37,20 @@ static class ScreenService
             if(!EnumDisplayDevices(name,i,ref info,1)) break;
             if((info.Flags&1)!=0 && !string.IsNullOrEmpty(info.Id)) return info.Id;
         }
+        if (strict) throw new InvalidOperationException();
         return name;
     }
     public static void Refresh(Link link)
     {
-        var screens=Forms.Screen.AllScreens.Select(s=>{
+        link.Run(new("screens",JsonSerializer.Serialize(Current())));
+    }
+    public static MonitorRect[] Current(bool strict=false) => Forms.Screen.AllScreens.Select(s=>{
             var b=s.Bounds;
             var key=Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(
-                System.Text.Encoding.UTF8.GetBytes(Identity(s.DeviceName))))[..24];
+                System.Text.Encoding.UTF8.GetBytes(Identity(s.DeviceName,strict))))[..24];
             return new MonitorRect(key,b.X,b.Y,b.Width,b.Height);
         }).OrderBy(s=>s.Key,StringComparer.Ordinal).ToArray();
-        link.Run(new("screens",JsonSerializer.Serialize(screens)));
-    }
+
 
     sealed class TagWindow:Forms.Form
     {

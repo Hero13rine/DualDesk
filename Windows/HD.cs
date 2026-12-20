@@ -1,4 +1,9 @@
 #if WINDOWS
+using System;
+using System.IO;
+using System.Linq;
+using System.Drawing;
+using System.Threading.Tasks;
 using System.Buffers.Binary;
 using System.Runtime.InteropServices;
 using System.Drawing.Imaging;

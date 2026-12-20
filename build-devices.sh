@@ -1,10 +1,11 @@
 #!/bin/zsh
 set -euo pipefail
 cd "${0:A:h}"
+source ./mac-signing.sh
 export PATH="$PWD/build/sdk:$PATH" DOTNET_CLI_TELEMETRY_OPTOUT=1
 export DOTNET_NOLOGO=1
-version=$(dotnet msbuild Devices/Core/Core.csproj -nologo -getProperty:Version)
-buildNumber=$(dotnet msbuild Devices/Core/Core.csproj -nologo -getProperty:DualDeskBuild)
+source ./Devices/version.sh
+load_devices_version
 print -r -- "DualDesk $version (build $buildNumber)"
 mkdir -p build
 stage=$(mktemp -d "$PWD/build/device-stage.XXXXXX")
@@ -13,8 +14,8 @@ mkdir -p "$app/Contents/MacOS" "$app/Contents/Helpers" "$app/Contents/Resources"
 cp Assets/AppIcon.icns "$app/Contents/Resources/AppIcon.icns"
 dotnet publish Devices/Core -c Release -r osx-arm64 --self-contained true -p:PublishSingleFile=true -p:DebugType=None -p:IncludeNativeLibrariesForSelfExtract=true -o build/device-helper
 cp build/device-helper/DeskLink "$app/Contents/Helpers/DeskLink"
-codesign --force -s - "$app/Contents/Helpers/DeskLink"
-swiftc -parse-as-library -swift-version 5 -target arm64-apple-macos14.0 Devices/Mac/*.swift -o "$app/Contents/MacOS/Devices"
+codesign --force -s "$signingIdentity" "$app/Contents/Helpers/DeskLink"
+swiftc -parse-as-library -swift-version 5 -target arm64-apple-macos14.0 Devices/Mac/*.swift Mac/FrameDecoder.swift -o "$app/Contents/MacOS/Devices"
 cat > "$app/Contents/Info.plist" <<'PLIST'
 <?xml version="1.0" encoding="UTF-8"?>
 <plist version="1.0"><dict>
@@ -31,7 +32,7 @@ plist="$app/Contents/Info.plist"
 plutil -insert CFBundleShortVersionString -string "${version%%-*}" "$plist"
 plutil -insert CFBundleVersion -string "$buildNumber" "$plist"
 plutil -insert DualDeskVersion -string "$version" "$plist"
-codesign --force -s - "$app"
+codesign --force -s "$signingIdentity" "$app"
 codesign --verify --strict --deep "$app"
 dotnet publish Devices/Windows -c Release -r win-x64 --self-contained true -p:PublishSingleFile=true -p:DebugType=None -p:IncludeNativeLibrariesForSelfExtract=true -o build/devices-win
 # Leave the previous signed bundle intact for any running process.

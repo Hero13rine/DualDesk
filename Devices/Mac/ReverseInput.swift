@@ -22,7 +22,9 @@ final class MacReceiver {
     private var timer:Timer?
     private let post:(CGEvent)->Void
     private let cursor:ReturnedCursor
-    var cancel:(String)->Void = { _ in }
+    // Local helper diagnostics only. No event, device or key data is sent.
+    enum Failure: UInt8 { case receiveTimeout=3, queuedInput=4, invalidSession=5 }
+    var cancel:(String,Failure)->Void = { _,_ in }
     init(cursor:ReturnedCursor=ReturnedCursor(),post:@escaping (CGEvent)->Void = { $0.post(tap:.cghidEventTap) }) {
         self.cursor=cursor
         self.post=post
@@ -46,14 +48,14 @@ final class MacReceiver {
         timer=Timer(timeInterval:0.2,repeats:true) { [weak self] _ in
             guard let self else { return }
             self.cursor.pulse()
-            if ProcessInfo.processInfo.systemUptime-self.last>1.2 { self.fail() }
+            if ProcessInfo.processInfo.systemUptime-self.last>=1.2 { self.fail(.receiveTimeout) }
         }
         RunLoop.main.add(timer!,forMode:.common)
     }
-    private func fail() {
+    private func fail(_ reason:Failure = .invalidSession) {
         let request=approved
         stop()
-        cancel(request)
+        cancel(request,reason)
     }
     func stop() {
         timer?.invalidate()
@@ -72,8 +74,17 @@ final class MacReceiver {
     func receive(_ batch:ReverseBatch, arrived:Double) {
         guard !token.isEmpty, token==batch.Token else { return }
         let now=ProcessInfo.processInfo.systemUptime
-        guard now-arrived<0.5, now-last<1.2, panels != nil || bounds==CGDisplayBounds(CGMainDisplayID()) else { fail(); return }
-        last=now
+        guard now-last<1.2, now-arrived<1.2 else { fail(.receiveTimeout); return }
+        guard panels != nil || bounds==CGDisplayBounds(CGMainDisplayID()) else { fail(); return }
+        if now-arrived >= 0.5 {
+            // An idle heartbeat can wait behind AppKit (e.g. NSOpenPanel).
+            // Drop it without extending liveness. Never replay stale operations
+            // or leave an active crossing, key or button owned by a late batch.
+            if batch.Events.isEmpty && !entered && keys.isEmpty && buttons.isEmpty { return }
+            fail(.queuedInput)
+            return
+        }
+        last=max(last,arrived)
         if (entered || !batch.Events.isEmpty) && IsSecureEventInputEnabled() { fail(); return }
         if !batch.Events.isEmpty && !AXIsProcessTrusted() { fail(); return }
         for s in batch.Events {

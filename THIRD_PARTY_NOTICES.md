@@ -26,10 +26,10 @@ This software is based in part on the work of the Independent JPEG Group.
 
 ## .NET · Self-contained apps / 自包含应用
 
-The 1.0 Windows client and both 2.0 clients bundle [Microsoft .NET](https://github.com/dotnet/runtime) (MIT plus third-party notices).
+The 1.0 Windows client and both 2.x clients bundle [Microsoft .NET](https://github.com/dotnet/runtime) (MIT plus third-party notices).
 Each archive's `Notices/` directory identifies the actual runtime packs and versions from the build manifest.
 
 - macOS arm64 · `Microsoft.NETCore.App.Runtime.osx-arm64`
 - Windows x64 · `Microsoft.NETCore.App.Runtime.win-x64`, `Microsoft.WindowsDesktop.App.Runtime.win-x64`
 
-1.0 Windows 端和 2.0 两端随包提供 .NET 运行时。具体版本及许可见各自压缩包的 `Notices/` 目录。历史包的补充声明见对应版本的 GitHub 发布页。
+1.0 Windows 端和 2.x 两端随包提供 .NET 运行时。具体版本及许可见各自压缩包的 `Notices/` 目录。历史包的补充声明见对应版本的 GitHub 发布页。

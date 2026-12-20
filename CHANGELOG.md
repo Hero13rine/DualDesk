@@ -2,6 +2,31 @@
 
 [English](README.md) · [简体中文](README.zh-CN.md) · [Versioning / 版本管理](docs/releases.md)
 
+## [2.3.0-alpha.6](https://github.com/Hero13rine/DualDesk/releases/tag/v2.3.0-alpha.6) · Pre-release / 预发布
+
+- Includes Windows screen viewing on Mac, local presets, manual handoff and confirmed single-file transfers up to 64 MiB.
+- 包含 Windows 到 Mac 的画中画、本机场景、手动交接和单文件确认收发（最多 64 MiB）。
+
+- Build 13 ignores stale idle heartbeats without extending the session. Mac now reports queue and receive timeouts separately. Build 12 was a Mac diagnostic copy.
+- 构建 13 丢弃积压的空闲心跳，不为会话续期。Mac 分别提示主线程排队超时和接收超时。构建 12 仅作 Mac 诊断。
+
+## 2.3.0-alpha.4 · Unreleased / 未发布
+
+- Build 11 wakes picture transfers on demand, budgets capture time and adapts the number of blocks per round. Build 10 was an internal timing probe.
+- 构建 11 调整采集节奏和画面分轮调度，保留每 64 KiB 的撤权检查与旧端兼容。构建 10 仅作内部分段计时。构建 11 双机并发时仍观察到 Mac 输入中断，稳定性验收未通过。
+
+## 2.3.0-alpha.2 · Unreleased / 未发布
+
+- Build 9 limits picture traffic to 64 KiB per round when both peers support it. Older peers keep the original frame format.
+- 构建 9 在双方支持时分轮传输画面，让键鼠和剪贴板在帧内获得处理机会。保留原超时和配对格式。
+
+## 2.3.0-alpha.1 · Unreleased / 未发布
+
+- Build 8 starts the 2.3 file sharing line. It carries forward the local preview.7 features and pairing format. The earlier builds keep their original identifiers.
+- 构建 8 启用按功能划分的版本号，沿用本地 preview.7 的功能与配对格式。2.1 屏幕协同、2.2 场景与配置已并入当前源码，均未单独发布。
+- Since the published 2.0 preview, development builds have added picture-in-picture, manual display handoff, local presets and single-file transfers. See [validation notes](docs/validation-3.md) for limitations.
+- 相比已发布的 2.0 预览版，开发版新增画中画、手动显示器交接、本机场景及单文件收发。文件粘贴仍在规划中。参见[版本对照](docs/releases.md#历史版本对照)和[验收记录](docs/validation-3.md)。
+
 ## [2.0.0-preview.1](https://github.com/Hero13rine/DualDesk/releases/tag/v2.0.0-preview.1) · Preview / 预览版
 
 - Pair one Mac and one Windows PC. Share either keyboard and mouse, text and images independently. Arrange screens on either computer.

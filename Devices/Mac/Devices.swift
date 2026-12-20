@@ -36,6 +36,10 @@ struct StateData: Decodable {
     var DesktopWidth = 0
     var DesktopHeight = 0
     var Modern = false
+    var CanFiles:Bool?, TransferFile:FileStatus?, FileMessage:String?
+    var Scenes:[LocalScene]?, Review:ScenePlan?, SceneNotice:String?
+    var Handoff:HandoffData?
+    var CanPicture:Bool?, Picture:PictureState?, PictureControl:Bool?
     var Board:DesktopMap?
     var Monitors:[MonitorRect] = []
     var Flash = 0
@@ -59,6 +63,8 @@ struct StateData: Decodable {
     var summary: String {
         guard let p = Peers.first(where: { $0.Id == Online }) else { return "未连接 · 暂无共享" }
         var items = Wanted.isEmpty ? [] : [clipboardStatus]
+        if TransferFile != nil { items.append("文件传输") }
+        if let Picture { items.append(Picture.Live ? "画中画" : "等待共享屏幕") }
         if Shared==true { items.append(OnMac==true ? "正在使用 Windows 键鼠" : Across==true ? "正在使用 Mac 键鼠" : "键鼠共享就绪") }
         else if !macRequest.isEmpty { items.append(macToken.isEmpty ? "控制请求待确认" : MacEdge==true && OnMac != true ? "Windows 跨屏已就绪" : "Windows 正在控制 Mac") }
         if Shared != true && InputWanted { items.append(InputSession.isEmpty ? "等待键鼠" : Edge.isEmpty ? "键鼠控制区已就绪" : "边缘跨屏已开启") }
@@ -72,6 +78,7 @@ final class Store: ObservableObject {
     @Published var edgeNotice = ""
     private let edgeControl = EdgeControl()
     private let receiver = MacReceiver()
+    let viewer = PictureViewer()
     private let bridge = PasteboardBridge()
     private let writes = DispatchQueue(label:"DualDesk.pipe")
     private var observers: [NSObjectProtocol] = []
@@ -79,9 +86,9 @@ final class Store: ObservableObject {
     init(trial: URL? = nil) {
         // The tap already releases input on cancellation. Never wait on the UI
         // or re-enter stop() from its own thread.
-        receiver.cancel = { [weak self] request in
+        receiver.cancel = { [weak self] request,reason in
             guard let self, let d=self.data, request==d.macRequest else { return }
-            self.send(d.receiverFailure,request,d.Online)
+            self.send(d.receiverFailure,request,d.Online,d.Shared==true ? Data([reason.rawValue]) : nil)
         }
         observers.append(NotificationCenter.default.addObserver(forName:NSApplication.willTerminateNotification,object:nil,queue:.main) { [weak self] _ in
             self?.receiver.stop()
@@ -119,12 +126,18 @@ final class Store: ObservableObject {
         if trial==nil { updateScreens() }
         DispatchQueue.global().async { [self] in
             var buffer = Data()
+            var video = PictureDecoder()
             while true {
                 let chunk = output.fileHandleForReading.availableData
                 if chunk.isEmpty { break }
+                var scan=buffer.endIndex
                 buffer.append(chunk)
-                while let i = buffer.firstIndex(of: 10) {
-                    if let state = try? JSONDecoder().decode(StateData.self, from: buffer[..<i]) {
+                while let i = buffer[scan...].firstIndex(of: 10) {
+                    if let frame = try? JSONDecoder().decode(PicturePacket.self,from:buffer[..<i]) {
+                        let image=video.decode(frame)
+                        let token=frame.PictureToken
+                        DispatchQueue.main.async { self.viewer.receive(image,token,self) }
+                    } else if let state = try? JSONDecoder().decode(StateData.self, from: buffer[..<i]) {
                         DispatchQueue.main.async {
                             self.bridge.update(state.Sharing)
                             if state.Flash != (self.data?.Flash ?? 0) { identifyMac(state.Monitors) }
@@ -141,6 +154,7 @@ final class Store: ObservableObject {
                                 }
                             }
                             self.data = state
+                            self.viewer.update(state,self)
                             self.receiver.update(state.macRequest,state.macToken,panels:state.MacEdge==true ? state.Board?.local : nil)
                             self.edgeControl.update(state)
                         }
@@ -151,9 +165,10 @@ final class Store: ObservableObject {
                         DispatchQueue.main.async { self.bridge.receive(item) }
                     }
                     buffer.removeSubrange(...i)
+                    scan=buffer.startIndex
                 }
             }
-            DispatchQueue.main.async { self.receiver.stop(); self.edgeControl.stop(); self.bridge.update([:]); self.error = true; self.data = nil }
+            DispatchQueue.main.async { self.receiver.stop(); self.edgeControl.stop(); self.bridge.update([:]); self.error = true; self.data = nil; self.viewer.close() }
         }
     }
     func updateScreens() {
@@ -214,6 +229,12 @@ final class Store: ObservableObject {
         MenuBarExtra {
             Text(store.data?.summary ?? "设备服务未就绪")
             Button("打开设备中心") { openWindow(id:"home"); NSApp.activate(ignoringOtherApps:true) }
+            if let d=store.data,let p=d.Picture {
+                Button("停止画中画") { store.send("closePicture",p.Token,d.Online) }
+            }
+            if let d=store.data,let f=d.TransferFile {
+                Button("取消文件传输") { store.send("cancelFile",f.Token,d.Online) }
+            }
             Button("停止键鼠") { store.send("endInput") }
             Button("停止剪贴板") { store.send("pauseClipboard") }
             Button("停止并断开") { store.send("stop") }
@@ -483,11 +504,15 @@ struct Home: View {
     @ViewBuilder func primary(_ p: Peer) -> some View {
         if d.Online==p.Id && d.Modern {
             SharingControls(store:store,d:d,p:p)
+            PicturePicker(store:store,d:d)
+            if d.CanFiles==true { FilePanel(store:store,d:d,peer:p) }
+            if let h=d.Handoff { HandoffPanel(store:store,d:d,h:h) }
+            ScenePanel(store:store,d:d).id(p.Id)
         }
         if d.Online != p.Id {
             HStack { Text(p.title).font(.headline); Spacer(); Button("连接") { store.send("connect","",p.Id) }.buttonStyle(.borderedProminent) }
         }
-        if d.Online == p.Id && d.InputAvailable && (!d.Modern || d.InputWanted && d.Edge.isEmpty) {
+        if d.Online == p.Id && d.InputAvailable && d.PictureControl != true && (!d.Modern || d.InputWanted && d.Edge.isEmpty) {
             keyboard(p).id(p.Id)
         }
         if !d.Modern && d.Online==p.Id { legacyClipboard(p) }
@@ -558,10 +583,10 @@ struct Home: View {
             }
             Text("发送至 \(p.title) 或接收该设备的数据。勾选后还需开始共享。打开控制区会同时允许本机发送键鼠输入。取消勾选即撤权。取消接收键鼠也会撤销已记住的控制区权限。").foregroundStyle(.secondary)
             Grid(alignment:.leading,horizontalSpacing:30,verticalSpacing:12) {
-                ForEach(d.Features.filter{["文本","图片","键鼠输入"].contains($0)},id:\.self) { feature in
+                ForEach(d.Features.filter{["文本","图片","键鼠输入","屏幕画面","文件"].contains($0)},id:\.self) { feature in
                     GridRow {
                         Text(feature).frame(minWidth:120,alignment:.leading)
-                        ForEach(["发送","接收"],id:\.self) { direction in
+                        ForEach(feature=="屏幕画面" ? ["接收"] : ["发送","接收"],id:\.self) { direction in
                             Toggle(direction,isOn:Binding(get:{ p.Grants.contains(direction + feature) },
                                 set:{ store.send($0 ? "allow":"deny",direction + feature,p.Id) }))
                         }

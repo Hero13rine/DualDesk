@@ -3,8 +3,9 @@
 set -euo pipefail
 cd "${0:A:h}"
 export PATH="$PWD/build/sdk:$PATH" DOTNET_CLI_TELEMETRY_OPTOUT=1 DOTNET_NOLOGO=1
-tag=${1:?Usage: ./package-devices.sh vMAJOR.MINOR.PATCH[-preview.N]}
-version=$(dotnet msbuild Devices/Core/Core.csproj -nologo -getProperty:Version)
+tag=${1:?Usage: ./package-devices.sh vMAJOR.MINOR.PATCH[-alpha.N|-beta.N|-rc.N]}
+source ./Devices/version.sh
+load_devices_version
 [[ "$tag" == "v$version" ]] || { print -u2 "Expected v$version, got $tag"; exit 1; }
 ref=$(git rev-parse HEAD)
 if git show-ref --verify --quiet "refs/tags/$tag"; then
@@ -16,17 +17,20 @@ check_source() {
     [[ -z "$changes" && $(git rev-parse HEAD) == "$ref" ]] || { print -u2 "Use a clean checkout of $ref"; exit 1; }
 }
 check_source
+./test-versions.sh
 out="$PWD/build/dist/$version"
 [[ ! -e "$out" ]] || { print -u2 "Refusing to replace $out"; exit 1; }
 mkdir -p build/dist
 tmp=$(mktemp -d "$PWD/build/dist/.devices.XXXXXXXX")
 trap 'rm -rf "$tmp"' EXIT
 mkdir "$tmp/mac" "$tmp/win" "$tmp/packages"
-DUALDESK_LOCAL_ONLY=1 ./build-devices.sh
+DUALDESK_SIGN_IDENTITY=- DUALDESK_LOCAL_ONLY=1 ./build-devices.sh
 app="$PWD/build/DualDeskDevices.app"
 exe="$PWD/build/devices-win/DualDeskDevices.exe"
 [[ $(plutil -extract DualDeskVersion raw "$app/Contents/Info.plist") == "$version" ]]
+[[ $(plutil -extract CFBundleVersion raw "$app/Contents/Info.plist") == "$buildNumber" ]]
 [[ $(dotnet msbuild Devices/Windows/Devices.csproj -nologo -getProperty:Version) == "$version" ]]
+[[ $(dotnet msbuild Devices/Windows/Devices.csproj -nologo -getProperty:FileVersion) == "${version%%-*}.$buildNumber" ]]
 ./test-devices.sh "$app/Contents/Helpers/DeskLink"
 check_source
 
@@ -41,7 +45,7 @@ PY
 for dir in "$tmp/mac" "$tmp/win"; do
     mkdir "$dir/Notices"
     cp docs/guides/preview.txt "$dir/README.txt"
-    printf 'DualDesk %s\nCommit %s\n' "$version" "$ref" > "$dir/BUILD.txt"
+    printf 'DualDesk %s\nBuild %s\nCommit %s\n' "$version" "$buildNumber" "$ref" > "$dir/BUILD.txt"
 done
 ditto --norsrc "$app" "$tmp/mac/DualDeskDevices.app"
 cp "$exe" "$tmp/win/DualDeskDevices.exe"
