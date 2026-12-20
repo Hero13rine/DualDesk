@@ -1,0 +1,5 @@
+blank_issues_enabled: true
+contact_links:
+  - name: Report a vulnerability privately · 私密报告漏洞
+    url: https://github.com/Hero13rine/DualDesk/security/advisories/new
+    about: Suspect unauthorized access or data exposure? Share details privately. 涉及越权或数据泄露，请在此私下报告。

@@ -1,0 +1,43 @@
+name: Feature request · 功能建议
+description: Tell us what you want to do across your computers. 描述你想在多台电脑之间完成的事。
+labels: ["enhancement"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        **Public issue · 公开反馈** — English or Chinese welcome. 中英文均可。
+        For suspected unauthorized access or data leaks, [report privately](https://github.com/Hero13rine/DualDesk/security/advisories/new).
+        疑似越权或数据泄露请用[私密报告](https://github.com/Hero13rine/DualDesk/security/advisories/new)。
+        Use synthetic examples. Omit keys, pairing data, clipboard contents, screenshots, personal files and raw logs.
+        请用合成示例，勿上传密钥、配对信息、真实剪贴板内容、截图、个人文件或原始日志。
+  - type: textarea
+    id: workflow
+    attributes:
+      label: What are you trying to do? · 你想完成什么？
+      description: Describe one situation and what gets in the way. 描述一个实际场景和遇到的困难。
+      placeholder: I switch computers to share several files after class. 下课后要在两台电脑之间传几份文件。
+    validations:
+      required: true
+  - type: textarea
+    id: workaround
+    attributes:
+      label: How do you do it today? · 现在怎么解决？
+      placeholder: I send each file separately. 目前只能逐个发送。
+  - type: textarea
+    id: outcome
+    attributes:
+      label: What would make this easier? · 期望的效果
+      description: Describe the outcome. A technical solution is optional. 写出理想结果即可，无需设计技术方案。
+      placeholder: Select the files together and confirm once. 一次选中多个文件，对方只需确认一次。
+    validations:
+      required: true
+  - type: input
+    id: frequency
+    attributes:
+      label: How often does this come up? · 使用频率
+      placeholder: Twice a day · 每天两次
+  - type: textarea
+    id: context
+    attributes:
+      label: Other considerations · 其他建议
+      description: Mention any constraints, such as a slow network. 可补充网络较慢等使用限制。

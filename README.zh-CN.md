@@ -50,6 +50,10 @@ Mac 应用采用临时签名，未公证。Windows 程序未签名。请先核�
 - **两种屏幕摆放方式。** 不同尺寸的屏幕可以两端对齐，也可以自定义错位。DualDesk 会记住布局，不改动系统显示设置。
 - **局域网传输。** 支持新复制的文本（最多 256 KiB）和 PNG 图片（最多 4 MiB）。可在 Mac 查看 Windows 画面，也可发送单个不超过 64 MiB 的文件，由对方确认接收。尚不支持跨机拖动应用窗口。
 
+## 参与项目
+
+[反馈问题或提出建议](https://github.com/Hero13rine/DualDesk/issues/new/choose) · [贡献指南](CONTRIBUTING.md) · [私密报告安全问题](SECURITY.md)
+
 ## 许可证
 
 版权所有 © 2026 Hero13rine。你可以按照 [Apache-2.0](LICENSE) 的条款商用、修改和再分发 DualDesk。请保留适用于该版本的[第三方许可与声明](THIRD_PARTY_NOTICES.md)。
