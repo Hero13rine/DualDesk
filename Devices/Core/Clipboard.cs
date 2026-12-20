@@ -12,6 +12,9 @@ public sealed partial class Link
     readonly Dictionary<string,string> wanted = new();
     readonly Dictionary<string,string> sharing = new();
     bool clipboard;
+    bool samePlatform;
+    // The native adapter stays fixed. Only ordering of shared state needs a tie-break.
+    bool LayoutLeader => samePlatform ? string.CompareOrdinal(id,online)<0 : role=="S1";
     long clock;
     Transfer? queued;
     public event Action<Transfer>? Receiving;
@@ -38,7 +41,7 @@ public sealed partial class Link
         sharing.Clear();
         queued = null;
         clock = 0;
-        clipboard = false;
+        clipboard = samePlatform = false;
     }
 
     void Pause(string direction)
@@ -103,10 +106,14 @@ public sealed partial class Link
 
         // Negotiate the common input dialect independently of the TLS pairing protocol.
         if(remote.V>local.V) remote=remote with { V=local.V };
-        bool compatible=remote.V>=9 && (local.R,remote.R) is ("S1","R1") or ("R1","S1");
+        bool mixed=remote.V>=9 && (local.R,remote.R) is ("S1","R1") or ("R1","S1");
+        bool same=remote.V>=11 && local.R is "S1" or "R1" && local.R==remote.R;
+        bool compatible=mixed || same;
         lock (gate)
         {
             if (active!=client) return;
+            if (modern && samePlatform!=same) throw new InvalidDataException();
+            samePlatform=same;
             if (modern && remote.V<5) throw new InvalidDataException();
             if (!modern && remote.V>=5)
             {
@@ -120,7 +127,7 @@ public sealed partial class Link
                 if(!files) FinishFile("对端不支持文件传输");
                 Publish();
             }
-            bool supportsPicture=compatible && local.P>0 && remote.P is 1 or 2;
+            bool supportsPicture=mixed && local.P>0 && remote.P is 1 or 2;
             if (supportsPicture!=canPicture)
             {
                 canPicture=supportsPicture;
@@ -133,9 +140,10 @@ public sealed partial class Link
                 // V9 skips both legacy rounds even when just one peer offers sharing.
                 canFit=remote.V>=10;
                 canShare=true;
-                inputAvailable=inputRequests=extendedInput=windowsKey=true;
-                if(!reverseAvailable) restoreReverse=true;
-                reverseAvailable=canCrossMac=true;
+                extendedInput=windowsKey=true;
+                inputAvailable=inputRequests=!same;
+                if(!same && !reverseAvailable) restoreReverse=true;
+                reverseAvailable=canCrossMac=!same;
                 remoteOffering=remote.B;
                 Publish();
             }
@@ -143,7 +151,7 @@ public sealed partial class Link
         }
         if(compatible && (local.B || remote.B))
             await SharedRound(client,wire,local,remote,ct);
-        else
+        else if(!same)
         {
             await InputRound(client,wire,local,remote,ct);
             if (remote.V>=6 && (local.R,remote.R) is ("S1","R1") or ("R1","S1"))
@@ -154,7 +162,7 @@ public sealed partial class Link
             }
             else if (reverseAvailable) throw new InvalidDataException();
         }
-        if (compatible && local.P>0 && remote.P is 1 or 2 && (local.P==2 || remote.P==2))
+        if (mixed && local.P>0 && remote.P is 1 or 2 && (local.P==2 || remote.P==2))
             await PictureRound(client,wire,sent!=null || remote.Length>0,ct);
         if (compatible && local.F>0 && remote.F is 1 or 2 && (local.F==2 || remote.F==2))
             await FileRound(client,wire,ct);

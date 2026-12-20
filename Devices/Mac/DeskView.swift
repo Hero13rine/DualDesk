@@ -131,7 +131,7 @@ struct DeskView:View {
     private func tile(_ r:CGRect,_ local:Bool,_ i:Int,_ scale:CGFloat)->some View {
         let w=max(1,r.width*scale-6), h=max(1,r.height*scale-6)
         let id=String(i+1)
-        let label=(local ? "Mac " : "Windows ")+id
+        let label=(local ? "本机 " : "对方 ")+id
         let native = local ? r : map.Target[i].rect
         let size="\(Int(native.width)) × \(Int(native.height))"
         let tint=local ? Color(red:0.27,green:0.46,blue:0.9) : Color(red:0.02,green:0.62,blue:0.55)
@@ -185,7 +185,7 @@ struct SharingControls:View {
         let win=p.AutoReverse==true || d.MacEdge==true && !d.macToken.isEmpty
         let both=p.AutoInput && p.AutoReverse==true
         let active=d.Shared==true
-        let note=active ? (d.OnMac==true ? "正在使用 Windows 的键鼠" : d.Across==true ? "正在使用 Mac 的键鼠" : "已就绪 · 任一边都能主动跨屏") :
+        let note=active ? (d.OnMac==true ? "正在使用对方的键鼠" : d.Across==true ? "正在使用本机的键鼠" : "已就绪 · 任一边都能主动跨屏") :
             both ? "等待另一台电脑开启共享" : "两台电脑都能使用自己的键鼠控制对方"
         VStack(alignment:.leading,spacing:10) {
             if d.CanShare==true {
@@ -195,7 +195,7 @@ struct SharingControls:View {
                 }
                 if !both && (mac || win) {
                     HStack {
-                        Text("单向共享 · 使用"+(mac ? " Mac " : " Windows ")+"键鼠").foregroundStyle(.secondary)
+                        Text("单向共享 · 使用"+(mac ? "本机" : "对方")+"键鼠").foregroundStyle(.secondary)
                         Spacer()
                         Button("关闭单向共享") { store.send("stopKeys","",p.Id) }
                     }

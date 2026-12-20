@@ -74,3 +74,5 @@ DUALDESK_LOCAL_ONLY=1 ./build-devices.sh
 **Further reading in Chinese** · [User guide](docs/guides/devices.md) · [Implementation and tests](Devices/README.md) · [Architecture](docs/02_系统架构设计文档_SAD.md) · [Roadmap](docs/01_产品需求文档_PRD.md#交付顺序)
 
 **2.3.0-alpha.6 · Build 13** includes [picture-in-picture, manual handoff, local presets and single-file transfers](docs/guides/devices.md). With build 11 or later on both computers, picture updates wake the sender and yield to pending clipboard transfers. Older peers retain their original transfer limits. Build 13 drops delayed idle heartbeats on Mac while retaining the input timeout and key release safeguards. See the [roadmap](docs/releases.md#产品路线) and [validation notes](docs/validation-3.md).
+
+This development branch adds experimental Mac-to-Mac and Windows-to-Windows clipboard, file transfer and two-way keyboard and mouse sharing. [Loopback tests](docs/validation-3.md#同系统双机试验) cover both combinations. Physical pairs remain unverified. These changes are absent from the downloads.

@@ -105,6 +105,21 @@ final class SyntheticWindow: NSWindow {
         receiver.stop()
         precondition(simulated.count==8)
         print("PASS Mac synthetic reverse pointer, drag, Ctrl+C and release without posting")
+        var twinEvents:[CGEvent]=[]
+        let twin=MacReceiver { twinEvents.append($0) }
+        twin.approve("twin")
+        twin.update("twin","session",samePlatform:true)
+        twin.simulate(.init(Kind:"key",X:17,Y:1))
+        precondition(twinEvents.last!.flags.contains(.maskControl) && !twinEvents.last!.flags.contains(.maskCommand))
+        twin.simulate(.init(Kind:"key",X:91,Y:1))
+        precondition(twinEvents.last!.flags.contains([.maskCommand,.maskControl]))
+        twin.simulate(.init(Kind:"button",X:4,Y:1))
+        precondition(twinEvents.last!.getIntegerValueField(.mouseEventButtonNumber)==3)
+        twin.simulate(.init(Kind:"horizontal",X:40,Y:0))
+        precondition(twinEvents.last!.type == .scrollWheel)
+        twin.stop()
+        precondition(twinEvents.last!.flags.intersection([.maskControl,.maskCommand]).isEmpty)
+        print("PASS Mac to Mac keeps Control and Command separate and releases both")
         receiver.approve("edge")
         receiver.update("edge","session",panels:[CGRect(x:-800,y:-500,width:800,height:600),CGRect(x:0,y:0,width:900,height:600)])
         receiver.simulate(.init(Kind:"enter",X:0,Y:0))
@@ -620,7 +635,7 @@ final class SyntheticWindow: NSWindow {
         store.helper.waitUntilExit()
         precondition(store.helper.terminationStatus == 0)
         print("PASS Swift UI to .NET helper startup, add, cancel and clean exit")
-        for page in 0...15 {
+        for page in 0...16 {
             let dark = page == 1 || page == 5 || page == 8 || page == 14
             let connected = (2...4).contains(page) || page >= 6
             var peer = Peer(Id:"FEDCBA987654",Name:"Desktop",Address:"192.0.2.22",Alias:"",Grants:["接收文本","发送文本","发送键鼠输入"])
@@ -667,6 +682,16 @@ final class SyntheticWindow: NSWindow {
                 }
             }
             precondition(data.receiverFailure == (data.Shared==true ? "captureLost":"stopMac"))
+            if page==16 {
+                data.SamePlatform=true
+                data.CanPicture=false
+                data.CanFiles=true
+                data.OnMac=true
+                data.Handoff=nil
+                data.Edge="shared"
+                data.InputAvailable=false
+                precondition(data.summary.contains("对方键鼠"))
+            }
             if page==15 { store.data=data }
             let view = NSHostingView(rootView: Home(store:store, d:data, showPreferencesInitially:page==13 || page==14).background(Color(nsColor:.windowBackgroundColor)).environment(\.colorScheme,dark ? .dark : .light))
             window.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)

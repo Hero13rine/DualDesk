@@ -74,3 +74,5 @@ DUALDESK_LOCAL_ONLY=1 ./build-devices.sh
 [使用指南](docs/guides/devices.md) · [实现与测试](Devices/README.md) · [系统架构](docs/02_系统架构设计文档_SAD.md) · [产品规划](docs/01_产品需求文档_PRD.md#交付顺序)
 
 **2.3.0-alpha.6 · 构建 13** 包含[画中画、手动交接、本机场景与单文件发送](docs/guides/devices.md)。两端均使用构建 11 或更高版本时，画面就绪可唤醒发送端，有剪贴板数据待传时画面让出本轮。混用旧端时保留原传输限制。构建 13 的 Mac 端可丢弃排队过久的空闲心跳，仍保留输入超时和按键释放保护。详见[产品路线](docs/releases.md#产品路线)和[验证范围](docs/validation-3.md)。
+
+本开发分支增加了 Mac 与 Mac、Windows 与 Windows 之间的剪贴板、单文件和双向键鼠试验。两组均已做[本机回环验证](docs/validation-3.md#同系统双机试验)，尚未完成同系统双机实测。下载包不含这次适配。

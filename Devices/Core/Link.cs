@@ -16,7 +16,7 @@ public sealed record Snapshot(string Name, string Id, string[] Addresses, string
     string Online, int Remaining, Candidate[] Candidates, string Code, string Pending,
     string Ticket, string Selected, PeerView[] Peers, string[] Features, bool Clipboard, string[] Wanted, Dictionary<string,string> Sharing, bool InputAvailable, bool InputWanted, string InputSession, string Edge, int DesktopWidth, int DesktopHeight, bool Across, bool ExtendedInput, bool WindowsKey,
     bool InputRequests, string InputRequest, string RequestedEdge, string PairPlacement, bool Confirmed,
-    bool Modern, Desk? Board, MonitorRect[] Monitors, int Flash, bool ReverseAvailable, string ReverseRequest, string ReverseToken, bool CanCrossMac, bool MacEdge, bool OnMac, bool CanShare=false, bool Shared=false, bool CanFit=false, string LastStop="", bool PadBlocked=false, bool CanPicture=false, Picture? Picture=null, bool PictureControl=false, HandoffView? Handoff=null, Scene[]? Scenes=null, SceneReview? Review=null,string SceneNotice="",bool CanFiles=false,FileView? TransferFile=null,string FileMessage="");
+    bool Modern, Desk? Board, MonitorRect[] Monitors, int Flash, bool ReverseAvailable, string ReverseRequest, string ReverseToken, bool CanCrossMac, bool MacEdge, bool OnMac, bool CanShare=false, bool Shared=false, bool CanFit=false, string LastStop="", bool PadBlocked=false, bool CanPicture=false, Picture? Picture=null, bool PictureControl=false, HandoffView? Handoff=null, Scene[]? Scenes=null, SceneReview? Review=null,string SceneNotice="",bool CanFiles=false,FileView? TransferFile=null,string FileMessage="",bool SamePlatform=false);
 public sealed record PeerView(string Id, string Name, string Address, string Alias, string[] Grants, string Placement, bool AutoInput, string[] Sync, Desk? LastDesk, bool AutoReverse=false, bool PadTrusted=false);
 
 public sealed partial class Link : IDisposable
@@ -57,13 +57,13 @@ public sealed partial class Link : IDisposable
     static long Now => Environment.TickCount64;
 
     public Link(string dir, IPAddress? local = null, string? label = null, int port = Port, int remotePort = Port,
-                int protocolVersion = 2, int discoveryMs = 90000, InputSink? receiver = null, bool sender = false, int inputVersion = 10, Func<MonitorRect,IPictureSource>? capture = null)
+                int protocolVersion = 2, int discoveryMs = 90000, InputSink? receiver = null, bool sender = false, int inputVersion = 11, Func<MonitorRect,IPictureSource>? capture = null)
     {
         this.capture=capture;
         sink = receiver;
         role = receiver != null ? "R1" : sender ? "S1" : "";
         protocol = protocolVersion;
-        this.inputVersion = inputVersion is >=3 and <=10 ? inputVersion : throw new ArgumentOutOfRangeException(nameof(inputVersion));
+        this.inputVersion = inputVersion is >=3 and <=11 ? inputVersion : throw new ArgumentOutOfRangeException(nameof(inputVersion));
         windowMs = discoveryMs;
         bind = local ?? IPAddress.Any;
         name = Clean(label ?? Environment.MachineName);
@@ -119,7 +119,7 @@ public sealed partial class Link : IDisposable
                 live ? owner=="S1" : across, extendedInput, windowsKey,
                 inputRequests, request, requestedEdge, pairPlacement, confirmation?.Task.IsCompletedSuccessfully == true,modern,desk,monitors,flash,reverseAvailable,live ? sharedToken : reverseRequest,
                 live ? sharedToken : reverseToken,canCrossMac,live || macEdge,live ? owner=="R1" : onMac,canShare,live,canFit,lastStop,PadBlocked,canPicture,picture,pictureControl,HandoffStatus(),
-                online=="" ? [] : Current.Scenes ?? [],review,sceneNotice,canFiles,job?.View,fileMessage);
+                online=="" ? [] : Current.Scenes ?? [],review,sceneNotice,canFiles,job?.View,fileMessage,samePlatform);
         }
     }
 

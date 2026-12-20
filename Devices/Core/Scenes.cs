@@ -55,7 +55,8 @@ public sealed partial class Link
         {
             bool send=keys is "发送" or "双向", receive=keys is "接收" or "双向";
             bool f=role=="S1"?send:receive, r=role=="S1"?receive:send;
-            if (f==forward && r==reverse) lines.Add("键鼠 · 保持"+keys);
+            if (samePlatform && f!=r) lines.Add("键鼠 · 同系统仅支持双向跨屏，跳过单向设置");
+            else if (f==forward && r==reverse) lines.Add("键鼠 · 保持"+keys);
             else if (pictureControl || !Mutual && (intent!="" && edge=="" || reverseRequest!="" && !macEdge || request!=""))
                 lines.Add("键鼠 · 有独立控制请求或会话，跳过");
             else if ((f || r) && (!canShare || desk==null || releasePending ||

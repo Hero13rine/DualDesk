@@ -46,6 +46,7 @@ struct StateData: Decodable {
     var ReverseRequest:String?, ReverseToken:String?
     var PadBlocked:Bool?
     var CanFit:Bool?, LastStop:String?
+    var SamePlatform:Bool?
     var CanShare:Bool?, Shared:Bool?, Across:Bool?
     var MacEdge:Bool?, OnMac:Bool?, CanCrossMac:Bool?
     var receiverFailure:String { Shared==true ? "captureLost":"stopMac" }
@@ -65,7 +66,7 @@ struct StateData: Decodable {
         var items = Wanted.isEmpty ? [] : [clipboardStatus]
         if TransferFile != nil { items.append("文件传输") }
         if let Picture { items.append(Picture.Live ? "画中画" : "等待共享屏幕") }
-        if Shared==true { items.append(OnMac==true ? "正在使用 Windows 键鼠" : Across==true ? "正在使用 Mac 键鼠" : "键鼠共享就绪") }
+        if Shared==true { items.append(OnMac==true ? "正在使用对方键鼠" : Across==true ? "正在使用本机键鼠" : "键鼠共享就绪") }
         else if !macRequest.isEmpty { items.append(macToken.isEmpty ? "控制请求待确认" : MacEdge==true && OnMac != true ? "Windows 跨屏已就绪" : "Windows 正在控制 Mac") }
         if Shared != true && InputWanted { items.append(InputSession.isEmpty ? "等待键鼠" : Edge.isEmpty ? "键鼠控制区已就绪" : "边缘跨屏已开启") }
         return p.title + " · 已连接 · " + (items.isEmpty ? "暂无共享" : items.joined(separator:"、"))
@@ -155,7 +156,7 @@ final class Store: ObservableObject {
                             }
                             self.data = state
                             self.viewer.update(state,self)
-                            self.receiver.update(state.macRequest,state.macToken,panels:state.MacEdge==true ? state.Board?.local : nil)
+                            self.receiver.update(state.macRequest,state.macToken,panels:state.MacEdge==true ? state.Board?.local : nil, samePlatform:state.SamePlatform==true)
                             self.edgeControl.update(state)
                         }
                     } else if let batch = try? JSONDecoder().decode(ReverseBatch.self,from:buffer[..<i]) {
@@ -504,7 +505,7 @@ struct Home: View {
     @ViewBuilder func primary(_ p: Peer) -> some View {
         if d.Online==p.Id && d.Modern {
             SharingControls(store:store,d:d,p:p)
-            PicturePicker(store:store,d:d)
+            if d.SamePlatform != true { PicturePicker(store:store,d:d) }
             if d.CanFiles==true { FilePanel(store:store,d:d,peer:p) }
             if let h=d.Handoff { HandoffPanel(store:store,d:d,h:h) }
             ScenePanel(store:store,d:d).id(p.Id)
@@ -571,7 +572,9 @@ struct Home: View {
     @ViewBuilder func permissions(_ p:Peer) -> some View {
         DisclosureGroup("共享权限与控制区") {
             if d.Modern && d.Online==p.Id {
-                if d.PadBlocked==true {
+                if d.SamePlatform==true {
+                    Text("两台 Mac 之间可使用双向跨屏，暂不支持窗口控制区。").foregroundStyle(.secondary)
+                } else if d.PadBlocked==true {
                     Text("窗口控制区暂不可用，请先在两端关闭键鼠共享。").foregroundStyle(.secondary)
                 } else if !d.InputWanted && d.InputAvailable && d.macRequest.isEmpty {
                     Button("打开 Windows 控制区") { fields.settingsOpen=false; store.send("enableInput","",p.Id) }

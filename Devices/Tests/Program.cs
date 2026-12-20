@@ -2,6 +2,8 @@ using Devices;
 using System.Net;
 using System.Text.Json;
 
+await SamePlatform.Run();
+if(args is ["--same-platform"]) return;
 if (Link.CaptureDelay(12,false)!=22 || Link.CaptureDelay(100,false)!=0 || Link.CaptureDelay(100,true)!=33 ||
     Link.PictureBudget(200000,0,true,2,2)!=131072 || Link.PictureBudget(200000,0,true,2,1)!=65536 ||
     Link.PictureBudget(200000,0,true,2,-1)!=0 || Link.PictureBudget(200000,0,true,-1,0)!=65536 ||

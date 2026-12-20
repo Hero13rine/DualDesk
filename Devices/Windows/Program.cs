@@ -202,7 +202,7 @@ sealed partial class Dashboard : Window
         if (s.TransferFile!=null) items.Add("文件传输");
         if (s.Picture!=null) items.Add(s.Picture.Live ? "正在共享屏幕" : "画中画待确认");
         if (s.Wanted.Length > 0) items.Add(ClipboardStatus(s));
-        if (s.Shared) items.Add(s.OnMac ? "正在使用 Windows 键鼠" : s.Across ? "正在使用 Mac 键鼠" : "键鼠共享就绪");
+        if (s.Shared) items.Add(s.OnMac ? "正在使用本机键鼠" : s.Across ? "正在使用对方键鼠" : "键鼠共享就绪");
         else if (s.ReverseRequest!="") items.Add(s.ReverseToken=="" ? "等待 Mac 允许" : s.MacEdge ? (s.OnMac ? "正在控制 Mac · Esc 停止" : "跨屏到 Mac 已就绪") : "Mac 控制区已就绪");
         if (s.InputRequest != "") items.Add("键鼠待确认");
         if (!s.Shared && s.InputWanted) items.Add(s.InputSession == "" ? "等待键鼠" : s.Edge == "" ? "接收键鼠" : s.Across ? "跨屏控制中" : "跨屏就绪");
@@ -472,7 +472,9 @@ sealed partial class Dashboard : Window
         options.Children.Add(Row(address,ActionButton("验证新地址并连接", () => link.Run(new("connect",address.Text,id)))));
         Add(new Expander { Header = "设备详情与地址", Content = options });
         var advanced = new StackPanel();
-        if (s.Online==id && s.PadBlocked)
+        if (s.Online==id && s.SamePlatform)
+            advanced.Children.Add(Label("两台 Windows 电脑之间可使用双向跨屏，暂不支持窗口控制区。"));
+        else if (s.Online==id && s.PadBlocked)
             advanced.Children.Add(Label("窗口控制区暂不可用，请先在两端关闭键鼠共享。"));
         else if (s.ReverseAvailable && s.Online==id && !s.InputWanted && s.InputRequest=="" && s.ReverseRequest=="")
             advanced.Children.Add(ActionButton("打开 Mac 主屏控制区",()=>{
