@@ -13,7 +13,8 @@
   <a href="README.md">English</a> ·
   <a href="#下载">下载</a> ·
   <a href="#快速开始">快速开始</a> ·
-  <a href="https://github.com/Hero13rine/DualDesk/issues">反馈问题</a>
+  <a href="https://github.com/Hero13rine/DualDesk/issues">反馈问题</a> ·
+  <a href="LICENSE"><img src="Assets/license.svg" alt="Apache-2.0"></a>
 </p>
 
 ![操作示意：在 Mac 复制文字，鼠标越过屏幕接缝后，在 Windows 粘贴](Assets/workspace.svg)
@@ -48,6 +49,12 @@ Mac 应用采用临时签名，未公证。Windows 程序未签名。请先核�
 - **一次连接一台电脑。** 任一端都能发起连接，每项共享都要双方同意。重连后需重新跨过接缝才能接管键鼠。
 - **两种屏幕摆放方式。** 不同尺寸的屏幕可以两端对齐，也可以自定义错位。DualDesk 会记住布局，不改动系统显示设置。
 - **局域网传输。** 支持新复制的文本（最多 256 KiB）和 PNG 图片（最多 4 MiB）。本预览版暂不支持跨机拖文件、拖应用窗口或传输屏幕画面。
+
+## 许可证
+
+版权所有 © 2026 Hero13rine。你可以按照 [Apache-2.0](LICENSE) 的条款商用、修改和再分发 DualDesk。请保留适用于该版本的[第三方许可与声明](THIRD_PARTY_NOTICES.md)。
+
+除第 6 条规定的用途外，许可证不授予商标使用权。发布衍生版本时，请明确标注为非官方版本。
 
 ## 构建和测试
 
