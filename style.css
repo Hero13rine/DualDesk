@@ -1,0 +1,123 @@
+:root{--ink:#0a1633;--blue:#1854ed;--ease:cubic-bezier(.2,.75,.22,1);--paper:#f5f8ff}
+*{box-sizing:border-box}
+body{margin:0;background:var(--paper);color:var(--ink);font:16px/1.6 -apple-system,BlinkMacSystemFont,"PingFang SC","Microsoft YaHei",sans-serif;text-align:center}
+a,button{font:inherit;text-decoration:none;color:inherit;cursor:pointer;border:0;background:none;padding:0;-webkit-tap-highlight-color:transparent}
+:focus-visible{outline:3px solid #4383fc;outline-offset:4px}
+nav,footer,.row,.brand,#play,.controls,#features{display:flex;align-items:center;justify-content:center;gap:24px}
+nav,footer{margin:auto;max-width:1180px;padding:18px 5%;font-size:14px}
+.brand{gap:6px;margin-right:auto;font-size:22px;font-weight:700;letter-spacing:-1px}
+.pill{background:var(--blue);color:white;border-radius:40px;padding:13px 29px;display:inline-block;font-weight:500}
+.pill span{display:inline-block}
+nav .pill{padding:7px 19px;background:var(--ink)}
+h1,h2,p{margin:0}
+h1{font-size:clamp(36px,6.1vw,88px);line-height:1.18;letter-spacing:-.06em;margin:clamp(25px,calc(10svh - 55px),70px) 0 16px}
+h1 span{color:#215af5}
+p{color:#526078;font-size:clamp(16px,1.6vw,22px);padding:0 20px;text-wrap:balance}
+.row{margin:26px 0;flex-wrap:wrap}
+#play{gap:9px;font-weight:600;color:#1648be}
+#play svg{width:25px;height:25px}
+
+/* Keep the two computers still as the foreground changes. */
+#show{padding:0 0 46px;scroll-margin-top:32px}
+canvas{display:block;width:min(96%,1080px,max(765px,122svh));height:auto;margin:0 auto;user-select:none;-webkit-user-select:none}
+canvas[role=slider]{touch-action:pan-y pinch-zoom;border-radius:16px}
+canvas.can-grab{cursor:grab}
+canvas.dragging{cursor:grabbing}
+.controls{gap:12px;margin:12px auto 0}
+#features,#pause{background:white;box-shadow:0 5px 18px #2339690a,0 0 0 1px #1839790b;border-radius:40px}
+#features{position:relative;gap:2px;padding:5px;isolation:isolate}
+#features::before{content:"";position:absolute;z-index:-1;left:0;top:5px;bottom:5px;width:var(--width,0);transform:translateX(var(--left,0));background:#e1ebff;border-radius:40px}
+#features button{padding:8px 17px;border-radius:40px;font-size:15px;white-space:nowrap;font-weight:500;color:#40506a}
+#features [aria-pressed=true]{color:#144acb}
+#pause{width:46px;height:46px;flex:none;display:grid;place-items:center;color:var(--ink)}
+#pause svg{width:100%;height:100%;fill:currentColor}
+#progress{fill:none;stroke:#5586ff;stroke-width:1.8;stroke-dasharray:1;stroke-dashoffset:1;stroke-linecap:round}
+#pause path{display:none}
+#pause[data-state=pause] .pause,#pause[data-state=play] .play,#pause[data-state=again] .again{display:block}
+#pause[data-state=again] #progress{opacity:0}
+#caption{margin-top:16px;font-size:16px;min-height:2.6em}
+#caption b{display:inline-block;background:#e4ecfb;border-radius:6px;color:#375685;font-size:.82em;padding:1px 8px;margin-right:8px;vertical-align:1px;font-weight:500}
+
+#download{background:white;padding:90px 16px}
+h2{font-size:clamp(30px,4vw,58px);letter-spacing:-.04em;margin-bottom:10px}
+small,details,footer{font-size:14px;color:#566579}
+details{max-width:620px;margin:20px auto 0}
+summary{cursor:pointer;list-style:none;padding:6px}
+summary::-webkit-details-marker{display:none}
+summary::after{content:"";display:inline-block;width:6px;height:6px;border:solid currentColor;border-width:0 1.5px 1.5px 0;transform:translateY(-3px) rotate(45deg);margin-left:10px}
+details[open] summary::after{transform:rotate(225deg)}
+details a{color:#1648be}
+details div{padding-top:10px}
+dialog{width:min(94vw,160svh,1120px);padding:0;background:#080f1f;border:0;border-radius:18px;overflow:hidden}
+dialog::backdrop{background:#020b20c9}
+body:has(dialog[open]){overflow:hidden}
+video{width:100%;display:block;aspect-ratio:16/9}
+#close{position:absolute;right:12px;top:12px;border-radius:50%;background:#172242;color:white;font-size:24px;width:40px;height:40px}
+
+@media (hover:hover){
+  .pill:hover{background:#0f49d8;box-shadow:0 6px 16px #1854ed29}
+  nav .pill:hover{background:#21355c}
+  #features button:hover,#play:hover,#pause:hover,a:not(.pill):hover,summary:hover{color:var(--blue)}
+  #close:hover{background:#314468}
+}
+@media (prefers-reduced-motion:no-preference){
+  html{scroll-behavior:smooth}
+  @keyframes settle{from{opacity:0;transform:translateY(8px)}to{opacity:1;transform:none}}
+  @keyframes fade{from{opacity:0}to{opacity:1}}
+  header>*,#download.enter>h2,#download.enter>p,#download.enter>.row{animation:settle .55s var(--ease) both}
+  header p,#download.enter p{animation-delay:65ms}
+  header .row,#download.enter .row{animation-delay:125ms}
+  #show{animation:fade .55s ease-out .14s both}
+  #features.ready::before{transition:transform .36s var(--ease),width .32s var(--ease)}
+  #progress{transition:opacity .22s}
+  #caption.enter,details[open] div{animation:settle .31s var(--ease)}
+  a,button,#play svg,summary,summary::after,.pill span{transition:transform .23s var(--ease),background-color .2s,box-shadow .2s,color .2s}
+  .pill:active,#pause:active,#play:active,#close:active{transform:scale(.97)}
+  dialog[open]{animation:settle .25s var(--ease)}
+  dialog[open]::backdrop{animation:fade .22s ease-out}
+  @media (hover:hover){
+    .pill:hover span{transform:translateY(2px)}
+    #play:hover svg{transform:scale(1.09)}
+    #pause:hover{box-shadow:0 5px 16px #214fb11f}
+  }
+}
+@media (min-width:671px) and (max-height:900px){
+  nav{padding-block:13px}
+  h1{font-size:clamp(36px,min(6.1vw,9.4svh),88px);margin:clamp(15px,calc(11svh - 63px),36px) 0 12px}
+  header .row{margin:clamp(16px,calc(5svh - 16px),26px) 0 clamp(12px,calc(5svh - 24px),22px)}
+  canvas{width:min(96%,1080px,max(720px,calc(153svh - 260px)))}
+  .controls{margin-top:6px}
+  #caption{margin-top:12px}
+}
+@media(max-width:670px){
+  nav,footer{gap:12px}
+  .brand{font-size:19px}
+  .brand img{width:35px;height:35px}
+  nav .hide{display:none}
+  h1 span{display:block}
+  h1{font-size:11vw;margin-top:5svh}
+  .row{gap:16px}
+  .pill{padding:11px 18px}
+  #play{gap:6px;font-size:15px}
+  #play svg{width:22px}
+  canvas{width:100%;margin:36px auto 28px}
+  #features button{font-size:14px;padding:9px 11px}
+  #caption{font-size:14px;min-height:3.2em}
+  #download{padding:58px 12px}
+  footer{flex-wrap:wrap}
+}
+@media(max-width:550px){
+  .controls{gap:8px}
+  #features button span{display:none}
+  #features button{font-size:clamp(12px,3.44vw,15px);padding:10px clamp(5px,2vw,12px)}
+  #features{padding:3px;gap:0}
+  #features::before{top:3px;bottom:3px}
+  #pause{width:44px;height:44px}
+}
+@media(max-width:370px){
+  .row{gap:12px}
+  .pill{padding-inline:14px;font-size:14px}
+  #play{font-size:14px}
+  #features button{padding-inline:5px}
+  small{font-size:12px}
+}

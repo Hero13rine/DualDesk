@@ -1,0 +1,72 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; media-src 'self'; connect-src 'none'; base-uri 'none'; form-action 'none'; frame-src 'none'; object-src 'none'; worker-src 'none'">
+<meta name="description" content="Mac 和 Windows 共用一套键鼠。鼠标滑过屏幕边缘，换台电脑接着写。试试跨屏操作、共享剪贴板、画中画和文件传输。">
+<title>DualDesk · Mac 和 Windows 共用一套键鼠</title>
+<link rel="icon" href="icon.svg">
+<link rel="stylesheet" href="style.css">
+<script src="studio.js" defer></script>
+</head>
+<body>
+<nav aria-label="主导航">
+  <a class="brand" href="#"><img src="icon.svg" width="42" height="42" alt="">DualDesk</a>
+  <a class="hide" href="#show">功能</a><a href="https://github.com/Hero13rine/DualDesk">GitHub ↗</a><a class="pill" href="#download">下载</a>
+</nav>
+<main>
+  <header>
+    <h1>多台电脑，<span>一个工作空间</span></h1>
+    <p>在 Mac 和 Windows 之间共享键鼠、剪贴板和文件。</p>
+    <div class="row">
+      <a class="pill" href="#download">下载 DualDesk</a>
+      <button id="play" aria-haspopup="dialog">
+        <svg viewBox="0 0 28 28" aria-hidden="true"><circle cx="14" cy="14" r="12" fill="none" stroke="currentColor" stroke-width="1.6"/><path fill="currentColor" d="M11 8.8 19 14l-8 5.2Z"/></svg>
+        观看短片 · 0:28
+      </button>
+    </div>
+  </header>
+  <section id="show" aria-label="双屏演示">
+    <canvas width="1920" height="740" role="img" aria-label="Mac 和 Windows 双机协同动画" aria-describedby="caption"></canvas>
+    <div class="controls">
+      <div id="features" role="group" aria-label="切换演示">
+        <button data-demo="input" aria-pressed="true">键鼠<span>跨屏</span></button>
+        <button data-demo="paste" aria-pressed="false"><span>共享</span>剪贴板</button>
+        <button data-demo="picture" aria-pressed="false">画中画</button>
+        <button data-demo="send" aria-pressed="false">文件<span>传输</span></button>
+        <button data-demo="window" aria-pressed="false">拖窗预览</button>
+      </div>
+      <button id="pause" data-state="pause" aria-label="暂停动画">
+        <svg viewBox="0 0 44 44" aria-hidden="true">
+          <circle id="progress" cx="22" cy="22" r="20.5" pathLength="1" transform="rotate(-90 22 22)"/>
+          <path class="pause" d="M16 15h4v14h-4zm8 0h4v14h-4z"/>
+          <path class="play" d="M17 14 30 22 17 30Z"/>
+          <path class="again" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" d="M15 19a7.6 7.6 0 1 1 .4 7 M15 13.8V19h5.2"/>
+        </svg>
+      </button>
+    </div>
+    <p id="caption" aria-live="polite" aria-atomic="true">鼠标滑到另一台电脑，就能用同一把键盘继续输入。</p>
+  </section>
+  <section id="download">
+    <h2>下载 DualDesk</h2>
+    <p>在两台电脑上分别安装，连接同一局域网后配对。</p>
+    <div class="row">
+      <a class="pill" href="https://github.com/Hero13rine/DualDesk/releases/download/v2.3.0-alpha.7/DualDesk-2.3.0-alpha.7-macOS-arm64.zip">下载 macOS 版 <span>↓</span></a>
+      <a class="pill" href="https://github.com/Hero13rine/DualDesk/releases/download/v2.3.0-alpha.7/DualDesk-2.3.0-alpha.7-Windows-x64.zip">下载 Windows 版 <span>↓</span></a>
+    </div>
+    <small>2.3.0-alpha.7 · 构建 14 · 预发布版<br>Apple Silicon · macOS 14+　与　Windows x64</small>
+    <details>
+      <summary>安装提示与校验</summary>
+      <div>请在可信局域网内使用。Mac 版未经公证，Windows 版未签名。请核对 <a href="https://github.com/Hero13rine/DualDesk/releases/download/v2.3.0-alpha.7/SHA256SUMS.txt">SHA-256 校验值</a>，并保留两台电脑各自的操作方式。<br><a href="https://github.com/Hero13rine/DualDesk/releases/tag/v2.3.0-alpha.7">查看版本说明 ↗</a></div>
+    </details>
+  </section>
+</main>
+<footer><b>DualDesk</b><a href="https://github.com/Hero13rine/DualDesk/blob/v2.3.0-alpha.7/docs/guides/devices.md">使用指南</a><a href="https://github.com/Hero13rine/DualDesk/issues">反馈问题 ↗</a></footer>
+<dialog aria-label="DualDesk 宣传片">
+  <video src="DualDesk.mp4" controls playsinline preload="none"></video>
+  <button id="close" aria-label="关闭">×</button>
+</dialog>
+</body>
+</html>

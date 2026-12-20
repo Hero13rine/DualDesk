@@ -1,0 +1,44 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024">
+  <defs>
+    <linearGradient id="porcelain-bg" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#FFFFFF"/>
+      <stop offset="58%" stop-color="#F4F8FE"/>
+      <stop offset="100%" stop-color="#E6EEFA"/>
+    </linearGradient>
+    <linearGradient id="cobalt-left" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#3B82F6"/>
+      <stop offset="52%" stop-color="#2563EB"/>
+      <stop offset="100%" stop-color="#1D4ED8"/>
+    </linearGradient>
+    <linearGradient id="ice-right" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#E4EFFD"/>
+      <stop offset="100%" stop-color="#CBDEF7"/>
+    </linearGradient>
+    <linearGradient id="bridge-pill" x1="0" y1="0" x2="1" y2="0.4">
+      <stop offset="0%" stop-color="#0EA5E9"/>
+      <stop offset="100%" stop-color="#2563EB"/>
+    </linearGradient>
+    <filter id="tile-shadow" x="-12%" y="-10%" width="124%" height="128%">
+      <feDropShadow dx="0" dy="14" stdDeviation="16" flood-color="#0F172A" flood-opacity="0.16"/>
+    </filter>
+  </defs>
+  <!-- Porcelain Squircle Tile -->
+  <rect x="100" y="100" width="824" height="824" rx="185" fill="url(#porcelain-bg)" stroke="#C6D6EC" stroke-width="10" filter="url(#tile-shadow)"/>
+  <g transform="translate(512 512) scale(0.9537) translate(-512 -512)">
+    <!-- Left Equal Screen -->
+    <rect x="216" y="290" width="268" height="444" rx="56" fill="url(#cobalt-left)"/>
+    <!-- Right Equal Screen -->
+    <rect x="548" y="298" width="252" height="428" rx="48" fill="url(#ice-right)" stroke="#4E92F4" stroke-width="16"/>
+    <!-- Center Luminous Seam -->
+    <g stroke="#38BDF8" stroke-width="15" stroke-linecap="round" opacity="0.9">
+      <line x1="512" y1="280" x2="512" y2="336"/>
+      <line x1="512" y1="374" x2="512" y2="430"/>
+      <line x1="512" y1="610" x2="512" y2="666"/>
+      <line x1="512" y1="704" x2="512" y2="756"/>
+    </g>
+    <!-- Crossing Bridge Capsule -->
+    <rect x="414" y="468" width="196" height="104" rx="52" fill="url(#bridge-pill)" stroke="#FFFFFF" stroke-width="8"/>
+    <!-- Geometric Crossing Pointer -->
+    <path d="M468 426 L614 490 L542 520 L518 592 Z" fill="#0F172A" stroke="#FFFFFF" stroke-width="24" stroke-linejoin="round" paint-order="stroke fill"/>
+  </g>
+</svg>
