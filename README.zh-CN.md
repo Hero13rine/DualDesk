@@ -6,7 +6,7 @@
 
 <p align="center">
   <strong>多台电脑，一个工作空间。</strong><br>
-  在同一局域网内，让 Mac 和 Windows 电脑共享键鼠和剪贴板。
+  Mac 和 Windows 共用一套键鼠，也能互相复制粘贴、传文件。
 </p>
 
 <p align="center">
@@ -17,9 +17,11 @@
   <a href="LICENSE"><img src="Assets/license.svg" alt="Apache-2.0"></a>
 </p>
 
-![操作示意：在 Mac 复制文字，鼠标越过屏幕接缝后，在 Windows 粘贴](Assets/workspace.svg)
+![在 Mac 备忘录里复制「夏日来信」，在 Windows 记事本中粘贴](Assets/clipboard.webp)
 
-把鼠标移过屏幕边缘，就能在另一台电脑上接着打字。两边的键鼠都能发起跨屏。如果只想粘贴链接或图片，单独打开剪贴板就够了。
+在 Mac 上复制一行字，鼠标滑过屏幕边缘，到 Windows 上按 **Ctrl + V**。想接着写，用手边这把键盘就行。
+
+从哪台电脑开始都可以。只想复制粘贴，就单独打开剪贴板。要盯着 Windows 那边的进度，可以在 Mac 上开个画中画。
 
 ## 下载
 

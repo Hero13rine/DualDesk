@@ -6,7 +6,7 @@
 
 <p align="center">
   <strong>One workspace. Multiple computers.</strong><br>
-  Share your keyboard, mouse and clipboard between a Mac and a Windows PC on your local network.
+  Share a keyboard and mouse, copy and paste, and send files between Mac and Windows.
 </p>
 
 <p align="center">
@@ -17,9 +17,11 @@
   <a href="LICENSE"><img src="Assets/license.svg" alt="Apache-2.0"></a>
 </p>
 
-![Illustration of copying text on a Mac, moving across the screen edge and pasting on Windows](Assets/workspace.svg)
+![A title copied from Notes on a Mac and pasted into Notepad on Windows](Assets/clipboard.webp)
 
-Move the pointer across the edge of one screen and keep typing on the other computer. You can start from either side. If you just want to paste a link or an image, turn on clipboard sharing alone.
+Copy a title on your Mac. Move the pointer past the edge of the screen and press **Ctrl + V** on Windows. Keep typing on the same keyboard.
+
+You can start from either computer. Turn on just the features you need, or keep a Windows screen in a small window on your Mac.
 
 ## Download
 
