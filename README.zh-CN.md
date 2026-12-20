@@ -11,13 +11,15 @@
 
 <p align="center">
   <a href="README.md">English</a> ·
+  <a href="https://hero13rine.github.io/DualDesk/">交互演示</a> ·
+  <a href="https://hero13rine.github.io/DualDesk/DualDesk.mp4">观看短片 · 28 秒</a> ·
   <a href="#下载">下载</a> ·
   <a href="#快速开始">快速开始</a> ·
   <a href="https://github.com/Hero13rine/DualDesk/issues">反馈问题</a> ·
   <a href="LICENSE"><img src="Assets/license.svg" alt="Apache-2.0"></a>
 </p>
 
-![在 Mac 备忘录里复制「夏日来信」，在 Windows 记事本中粘贴](Assets/clipboard.webp)
+[![在 Mac 备忘录里复制「夏日来信」，在 Windows 记事本中粘贴](Assets/clipboard.webp)](https://hero13rine.github.io/DualDesk/)
 
 在 Mac 上复制一行字，鼠标滑过屏幕边缘，到 Windows 上按 **Ctrl + V**。想接着写，用手边这把键盘就行。
 

@@ -11,13 +11,15 @@
 
 <p align="center">
   <a href="README.zh-CN.md">简体中文</a> ·
+  <a href="https://hero13rine.github.io/DualDesk/">Interactive demo</a> ·
+  <a href="https://hero13rine.github.io/DualDesk/DualDesk.mp4">Watch the film · 28s</a> ·
   <a href="#download">Download</a> ·
   <a href="#quick-start">Quick start</a> ·
   <a href="https://github.com/Hero13rine/DualDesk/issues">Issues</a> ·
   <a href="LICENSE"><img src="Assets/license.svg" alt="Apache-2.0"></a>
 </p>
 
-![A title copied from Notes on a Mac and pasted into Notepad on Windows](Assets/clipboard.webp)
+[![A title copied from Notes on a Mac and pasted into Notepad on Windows](Assets/clipboard.webp)](https://hero13rine.github.io/DualDesk/)
 
 Copy a title on your Mac. Move the pointer past the edge of the screen and press **Ctrl + V** on Windows. Keep typing on the same keyboard.
 
