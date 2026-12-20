@@ -38,7 +38,7 @@ static class Program
         try
         {
             using var link = new Link(Path.Combine(Environment.GetFolderPath(
-                Environment.SpecialFolder.LocalApplicationData), "DualDeskDevices"), receiver:new InputSink(RemoteInput.Send) { Desktop = RemoteInput.Desktop });
+                Environment.SpecialFolder.LocalApplicationData), "DualDeskDevices"), capture:screen=>new PictureSource(screen), receiver:new InputSink(RemoteInput.Send) { Desktop = RemoteInput.Desktop });
             ScreenService.Refresh(link);
             Microsoft.Win32.SystemEvents.DisplaySettingsChanged+=(_,_)=>app.Dispatcher.InvokeAsync(()=>ScreenService.Refresh(link));
             long escapeStart = 0;
@@ -61,6 +61,10 @@ static class Program
             void Restore() { window.Show(); window.WindowState = WindowState.Normal; window.Activate(); }
             tray.Click += (_,_) => Restore();
             tray.ContextMenuStrip.Items.Add("打开设备中心", null, (_,_) => Restore());
+            tray.ContextMenuStrip.Items.Add("停止画中画", null, (_,_) => {
+                var s=link.View();
+                if (s.Picture!=null) link.Run(new("closePicture",s.Picture.Token,s.Online));
+            });
             tray.ContextMenuStrip.Items.Add("停止键鼠", null, (_,_) => link.Run(new("endInput")));
             tray.ContextMenuStrip.Items.Add("停止剪贴板", null, (_,_) => link.Run(new("pauseClipboard")));
             tray.ContextMenuStrip.Items.Add("停止并断开", null, (_,_) => link.Run(new("stop")));
@@ -68,12 +72,18 @@ static class Program
             var version = typeof(Program).Assembly.GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion;
             if (version != null) tray.ContextMenuStrip.Items.Add("DualDesk " + version.Split('+')[0]).Enabled = false;
             tray.ContextMenuStrip.Items.Add("退出 DualDesk", null, (_,_) => app.Shutdown());
-            string pendingRequest = "";
+            string pendingRequest = "", pendingPicture="", pendingFile="";
             tray.BalloonTipClicked += (_,_) => Restore();
             link.Changed += s => app.Dispatcher.InvokeAsync(() => {
                 if (s.InputRequest != "" && pendingRequest != s.InputRequest && !window.IsActive)
                     tray.ShowBalloonTip(5000,"DualDesk","收到键鼠请求，打开设备中心查看并决定是否允许。",Forms.ToolTipIcon.Info);
                 pendingRequest = s.InputRequest;
+                if (s.Picture is {Live:false} ask && pendingPicture!=ask.Token && !window.IsActive)
+                    tray.ShowBalloonTip(5000,"DualDesk","收到画中画请求，请在设备中心核对屏幕。",Forms.ToolTipIcon.Info);
+                pendingPicture=s.Picture?.Token ?? "";
+                if(s.TransferFile is {Phase:"wait"} file && file.Token!=pendingFile && !window.IsActive)
+                    tray.ShowBalloonTip(5000,"DualDesk","收到文件请求，请在设备中心确认。",Forms.ToolTipIcon.Info);
+                pendingFile=s.TransferFile?.Token ?? "";
                 parking.Update(s);
                 edgeSender.Update(s);
                 tray.Text = s.Online == "" ? "DualDesk · 未连接 · 暂无共享" : "DualDesk · 已连接 · " + Dashboard.Sharing(s);
@@ -101,7 +111,7 @@ sealed partial class Dashboard : Window
     readonly TextBlock timer = Label("");
     readonly TextBox address = new() { MinWidth = 210, MaxLength = 15 };
     readonly TextBox alias = new() { MinWidth = 210, MaxLength = 40 };
-    string selection = "", previous = "", signature = "", lastRequest = "";
+    string selection = "", previous = "", signature = "", lastRequest = "", lastPicture = "";
     readonly ScrollViewer detail = new() { VerticalScrollBarVisibility = ScrollBarVisibility.Auto };
 
     public Dashboard(Link service)
@@ -189,6 +199,8 @@ sealed partial class Dashboard : Window
     }
     public static string Sharing(Snapshot s) {
         var items = new System.Collections.Generic.List<string>();
+        if (s.TransferFile!=null) items.Add("文件传输");
+        if (s.Picture!=null) items.Add(s.Picture.Live ? "正在共享屏幕" : "画中画待确认");
         if (s.Wanted.Length > 0) items.Add(ClipboardStatus(s));
         if (s.Shared) items.Add(s.OnMac ? "正在使用 Windows 键鼠" : s.Across ? "正在使用 Mac 键鼠" : "键鼠共享就绪");
         else if (s.ReverseRequest!="") items.Add(s.ReverseToken=="" ? "等待 Mac 允许" : s.MacEdge ? (s.OnMac ? "正在控制 Mac · Esc 停止" : "跨屏到 Mac 已就绪") : "Mac 控制区已就绪");
@@ -226,12 +238,13 @@ sealed partial class Dashboard : Window
         timer.Text = "剩余 " + s.Remaining + " 秒";
         if (previous != s.Online && s.Online != "") selection = s.Online;
         if (signature=="" && previous=="" && selection=="" && !IsLoaded) selection=s.Selected;
-        if (s.InputRequest != "" && lastRequest != s.InputRequest)
+        if (s.InputRequest != "" && lastRequest != s.InputRequest || s.Picture is {Live:false} ask && ask.Token!=lastPicture)
         {
             selection = s.Online;
             detail.ScrollToTop();
         }
         lastRequest = s.InputRequest;
+        lastPicture=s.Picture?.Token ?? "";
         previous = s.Online;
         // Keep the text field and keyboard focus stable across discovery ticks.
         var next = System.Text.Json.JsonSerializer.Serialize(s with { Remaining = Math.Min(1,s.Remaining), Status = "" });
@@ -281,6 +294,8 @@ sealed partial class Dashboard : Window
         {
             bool pad=s.RequestedEdge=="";
             Add(Label(pad ? "允许这台 Mac 通过控制区操作 Windows？" : "允许这台 Mac 跨屏控制 Windows？",17));
+            if (pad && s.Picture?.Live==true)
+                Add(ActionButton("仅本次允许控制整个桌面",()=>link.Run(new("acceptInput",s.InputRequest,s.Online))));
             Add(Row(ActionButton("允许并记住",()=>link.Run(new(pad?"trustPad":"always",s.InputRequest,s.Online)),true),
                 ActionButton("拒绝",()=>link.Run(new("rejectInput",s.InputRequest,s.Online)))));
         }
@@ -355,7 +370,20 @@ sealed partial class Dashboard : Window
             return;
         }
         string id = peer.Id;
+        if (s.Online==id && s.Picture is {} picture)
+        {
+            var m=picture.Screen;
+            int number=Array.IndexOf(s.Monitors,m)+1;
+            Add(Label((picture.Live ? "正在共享" : "请求查看")+" · 屏幕 "+number+"   "+m.W+" × "+m.H,18));
+            Add(Label("仅共享此屏幕画面。键鼠权限单独管理。"));
+            var stop=ActionButton(picture.Live ? "停止共享屏幕":"拒绝",()=>link.Run(new("closePicture",picture.Token,id)));
+            Add(picture.Live ? stop : Row(ActionButton("仅本次共享",()=>link.Run(new("showScreen",picture.Token,id)),true),
+                stop,ActionButton("显示屏幕编号",()=>ScreenService.Identify(s.Monitors))));
+        }
         if(s.Online==id && s.Modern) Add(SharingPanel(s,peer));
+        if(s.Online==id && s.CanFiles) Add(FilesPanel(s,peer));
+        if(s.Online==id && s.Handoff!=null) Add(DisplayPanel(s));
+        if(s.Online==id && s.Modern) Add(ScenePanel(s));
         if (s.Online != id)
             Add(Row(Label(peer.Name+"   ",18),ActionButton("连接", () => link.Run(new("connect","",id)),true)));
         if (s.Online == id && s.Clipboard && !s.Modern)
@@ -460,13 +488,14 @@ sealed partial class Dashboard : Window
             }
         Add(new Expander { Header = "共享权限与控制区", Content = advanced });
         advanced.Children.Add(Label("发送至该设备或接收它的数据。勾选后还需开始共享。打开控制区会同时允许本机发送键鼠输入。取消勾选即撤权。取消接收键鼠也会撤销已记住的控制区权限。"));
-        foreach (var feature in s.Features.Where(f=>f is "键鼠输入" or "文本" or "图片"))
+        foreach (var feature in s.Features.Where(f=>f is "键鼠输入" or "文本" or "图片" or "屏幕画面" or "文件"))
         {
             var title = Label(feature);
             title.Width = 160;
             var row = Row(title);
             foreach (var direction in new[] {"发送","接收"})
             {
+                if (feature=="屏幕画面" && direction!="发送") continue;
                 var grant = direction + feature;
                 var check = new CheckBox { Content = direction, IsChecked = peer.Grants.Contains(grant), Width = 115 };
                 check.Click += (_,_) => link.Run(new(check.IsChecked == true ? "allow" : "deny",grant,id));

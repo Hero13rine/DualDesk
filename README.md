@@ -23,16 +23,16 @@ Move the pointer across the edge of one screen and keep typing on the other comp
 
 ## Download
 
-**[2.0.0-preview.1](https://github.com/Hero13rine/DualDesk/releases/tag/v2.0.0-preview.1)** · Download both apps from the same preview. The interface is in Simplified Chinese.
+**[2.3.0-alpha.6](https://github.com/Hero13rine/DualDesk/releases/tag/v2.3.0-alpha.6)** · Download both apps from the same preview. The interface is in Simplified Chinese.
 
 | Computer | Download |
 | --- | --- |
-| Apple Silicon Mac · macOS 14+ | [macOS arm64 ZIP](https://github.com/Hero13rine/DualDesk/releases/download/v2.0.0-preview.1/DualDesk-2.0.0-preview.1-macOS-arm64.zip) |
-| Windows · x64 | [Windows x64 ZIP](https://github.com/Hero13rine/DualDesk/releases/download/v2.0.0-preview.1/DualDesk-2.0.0-preview.1-Windows-x64.zip) |
+| Apple Silicon Mac · macOS 14+ | [macOS arm64 ZIP](https://github.com/Hero13rine/DualDesk/releases/download/v2.3.0-alpha.6/DualDesk-2.3.0-alpha.6-macOS-arm64.zip) |
+| Windows · x64 | [Windows x64 ZIP](https://github.com/Hero13rine/DualDesk/releases/download/v2.3.0-alpha.6/DualDesk-2.3.0-alpha.6-Windows-x64.zip) |
 
-The Mac app is ad hoc signed and unnotarized. The Windows app is unsigned. Check the [SHA-256 hashes](https://github.com/Hero13rine/DualDesk/releases/download/v2.0.0-preview.1/SHA256SUMS.txt) before testing on a trusted LAN. Keep a way to control each computer locally.
+The Mac app is ad hoc signed and unnotarized. The Windows app is unsigned. Check the [SHA-256 hashes](https://github.com/Hero13rine/DualDesk/releases/download/v2.3.0-alpha.6/SHA256SUMS.txt) before testing on a trusted LAN. Keep a way to control each computer locally.
 
-Looking for monitor switching or picture-in-picture? [Stable 1.0.0](https://github.com/Hero13rine/DualDesk/releases/tag/v1.0.0) is a separate utility for a [specific display setup](docs/guides/1.0.md#适用范围). It uses its own pairing and settings.
+Need hardware input switching? [Stable 1.0.0](https://github.com/Hero13rine/DualDesk/releases/tag/v1.0.0) is a separate utility for a [specific display setup](docs/guides/1.0.md#适用范围). It uses its own pairing and settings.
 
 ## Quick start
 
@@ -48,7 +48,7 @@ Extract both archives. Open `DualDeskDevices.app` on the Mac and run `DualDeskDe
 
 - **One active pair.** Either computer can connect. Both sides must agree to each feature. After a reconnect, cross the edge again to resume control.
 - **Two ways to align screens.** Match the full edges of different-sized screens, or choose a custom offset. DualDesk remembers each layout without changing your system display settings.
-- **Local transfer.** Share newly copied text up to 256 KiB or PNG images up to 4 MiB. This preview does not stream video or move files or windows between computers.
+- **Local transfer.** Share newly copied text up to 256 KiB or PNG images up to 4 MiB. View a Windows screen on Mac or send one file up to 64 MiB with confirmation. Moving an application window between computers remains unsupported.
 
 ## License
 
@@ -68,3 +68,5 @@ DUALDESK_LOCAL_ONLY=1 ./build-devices.sh
 [Setup and stop controls](docs/guides/preview.txt) · [Release history](CHANGELOG.md) · [Versioning](docs/releases.md)
 
 **Further reading in Chinese** · [User guide](docs/guides/devices.md) · [Implementation and tests](Devices/README.md) · [Architecture](docs/02_系统架构设计文档_SAD.md) · [Roadmap](docs/01_产品需求文档_PRD.md#交付顺序)
+
+**2.3.0-alpha.6 · Build 13** includes [picture-in-picture, manual handoff, local presets and single-file transfers](docs/guides/devices.md). With build 11 or later on both computers, picture updates wake the sender and yield to pending clipboard transfers. Older peers retain their original transfer limits. Build 13 drops delayed idle heartbeats on Mac while retaining the input timeout and key release safeguards. See the [roadmap](docs/releases.md#产品路线) and [validation notes](docs/validation-3.md).

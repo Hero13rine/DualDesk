@@ -19,6 +19,15 @@ public sealed partial class Link
 
     void ResetSharing()
     {
+        EndPicture(); rejected=""; canPicture=false;
+        review=null; sceneNotice="";
+        if (job!=null)
+        {
+            interruptedFilePeer=online;
+            FinishFile("文件传输中断，请核对接收目录后重新发送");
+        }
+        else if (interruptedFilePeer=="") fileMessage="";
+        lastFile=lastResult=""; canFiles=false;
         ResetShared(); canShare=remoteOffering=false; retrySharedAt=0;
         EndInput();
         ClearDesk();
@@ -60,7 +69,11 @@ public sealed partial class Link
         [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
         string? Answer = null,
         [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)]
-        bool B=false);
+        bool B=false,
+        [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)]
+        int P=0,
+        [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)]
+        int F=0);
 
     // Keep four simultaneous clipboard grants plus the input reply inside the 512-byte header.
     static readonly JsonSerializerOptions OfferJson = new() {
@@ -79,7 +92,7 @@ public sealed partial class Link
             sent = queued;
             queued = null;
             var size = intent != "" ? sink?.Desktop?.Invoke() ?? default : default;
-            local = new(new(wanted), clock, sent?.Direction ?? "", sent?.Session ?? "", sent?.Data.Length ?? 0, role, intent, edge, size.Width, size.Height, role=="" ? 5 : inputVersion, answer == "" || Offering ? null : answer, Offering);
+            local = new(new(wanted), clock, sent?.Direction ?? "", sent?.Session ?? "", sent?.Data.Length ?? 0, role, intent, edge, size.Width, size.Height, role=="" ? 5 : inputVersion, answer == "" || Offering ? null : answer, Offering, PictureOffer, FileOffer);
         }
         var header = await wire.Exchange(JsonSerializer.Serialize(local,OfferJson), ct);
         var remote = JsonSerializer.Deserialize<Offer>(header) ?? throw new InvalidDataException();
@@ -98,6 +111,20 @@ public sealed partial class Link
             if (!modern && remote.V>=5)
             {
                 modern=dirty=restore=true;
+                Publish();
+            }
+            bool files=compatible && local.F>0 && remote.F is 1 or 2;
+            if(files!=canFiles)
+            {
+                canFiles=files;
+                if(!files) FinishFile("对端不支持文件传输");
+                Publish();
+            }
+            bool supportsPicture=compatible && local.P>0 && remote.P is 1 or 2;
+            if (supportsPicture!=canPicture)
+            {
+                canPicture=supportsPicture;
+                if (!canPicture) { EndPicture(); rejected=""; }
                 Publish();
             }
             if(canShare && !compatible) throw new InvalidDataException();
@@ -127,6 +154,10 @@ public sealed partial class Link
             }
             else if (reverseAvailable) throw new InvalidDataException();
         }
+        if (compatible && local.P>0 && remote.P is 1 or 2 && (local.P==2 || remote.P==2))
+            await PictureRound(client,wire,sent!=null || remote.Length>0,ct);
+        if (compatible && local.F>0 && remote.F is 1 or 2 && (local.F==2 || remote.F==2))
+            await FileRound(client,wire,ct);
         string receive = remote.Length > 0 ? Other(remote.Direction) : "";
         bool accept;
         lock (gate)

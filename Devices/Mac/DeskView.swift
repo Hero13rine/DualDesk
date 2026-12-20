@@ -195,7 +195,7 @@ struct SharingControls:View {
                 }
                 if !both && (mac || win) {
                     HStack {
-                        Text("旧版单向设置 · 使用"+(mac ? " Mac " : " Windows ")+"键鼠").foregroundStyle(.secondary)
+                        Text("单向共享 · 使用"+(mac ? " Mac " : " Windows ")+"键鼠").foregroundStyle(.secondary)
                         Spacer()
                         Button("关闭单向共享") { store.send("stopKeys","",p.Id) }
                     }

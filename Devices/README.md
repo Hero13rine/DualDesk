@@ -2,6 +2,8 @@
 
 [使用与构建](../docs/guides/devices.md) · [需求](../docs/01_产品需求文档_PRD.md) · [架构](../docs/02_系统架构设计文档_SAD.md)
 
+[产品路线与版本对照](../docs/releases.md)定义里程碑。新构建读取 [Directory.Build.props](Directory.Build.props)，运行 `./test-versions.sh` 核对两端版本。以下 3.x 小节保留原开发记录，协议号按能力独立协商。
+
 ## 实现与边界
 
 - [Link.cs](Core/Link.cs) 维护本地设备、持久化信任、活动对端、授权和临时配对。Mac 的 [SwiftUI 窗口](Mac/Devices.swift) 通过子进程管道收发 JSON 行，[Windows WPF 窗口](Windows/Program.cs) 在进程内调用同一套命令。应用不读取旧版配置。旧版信任不会迁移，独立运行的旧程序仍有自己的授权。
@@ -172,3 +174,9 @@ Windows 构建 `9ce75d3462` 复测 1 轮，4/4 项通过。两方向分别使用
 ## 可选的 Windows 共享盘部署
 
 设置当前仓库的本地配置 `git config --local dualdesk.windowsDeployDir "/Volumes/共享卷/目标目录"` 后，`./build-devices.sh` 每次构建成功都会调用 `./deploy-devices.sh`。只复制新版 EXE，文件名包含 SHA-256 前十位。写入临时文件并比对后改名，再从目标位置逐字节核验。相同内容复用同一文件，保留不同版本及原配对文件。未挂载时报告部署失败，本机构建仍可用。可运行 `./deploy-devices.sh "/Volumes/共享卷/目标目录"` 单独重试，或用 `git config --local --unset dualdesk.windowsDeployDir` 关闭自动复制。复制本身不会启动 Windows 进程。
+
+## 2.1–2.3 屏幕、场景和文件的开发验证
+
+- 用 `./test-devices.sh` 跑全量。新增 TLS 回环使用 49711 和 49712。快速复测可运行 `build/sdk/dotnet run --project Devices/Tests -c Release -- --collaboration`。
+- 用 `./test-preview-compat.sh` 取本地 v2.0.0-preview.1 标签的核心源码，与当前核心在 49721 和 49722 混连。只更名旧程序集以便并排加载，不修改协议。
+- [使用与回退](../docs/guides/devices.md)和[待测清单](../docs/validation-3.md)区分合成结果与实机验收。历史验证只适用于对应版本。

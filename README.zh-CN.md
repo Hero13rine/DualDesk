@@ -23,16 +23,16 @@
 
 ## 下载
 
-**[2.0.0-preview.1](https://github.com/Hero13rine/DualDesk/releases/tag/v2.0.0-preview.1)** · 请在两台电脑上使用同一版预览包。应用界面为简体中文。
+**[2.3.0-alpha.6](https://github.com/Hero13rine/DualDesk/releases/tag/v2.3.0-alpha.6)** · 请在两台电脑上使用同一版预览包。应用界面为简体中文。
 
 | 电脑 | 下载 |
 | --- | --- |
-| Apple Silicon Mac · macOS 14 及以上 | [macOS arm64 压缩包](https://github.com/Hero13rine/DualDesk/releases/download/v2.0.0-preview.1/DualDesk-2.0.0-preview.1-macOS-arm64.zip) |
-| Windows · x64 | [Windows x64 压缩包](https://github.com/Hero13rine/DualDesk/releases/download/v2.0.0-preview.1/DualDesk-2.0.0-preview.1-Windows-x64.zip) |
+| Apple Silicon Mac · macOS 14 及以上 | [macOS arm64 压缩包](https://github.com/Hero13rine/DualDesk/releases/download/v2.3.0-alpha.6/DualDesk-2.3.0-alpha.6-macOS-arm64.zip) |
+| Windows · x64 | [Windows x64 压缩包](https://github.com/Hero13rine/DualDesk/releases/download/v2.3.0-alpha.6/DualDesk-2.3.0-alpha.6-Windows-x64.zip) |
 
-Mac 应用采用临时签名，未公证。Windows 程序未签名。请先核对 [SHA-256 校验值](https://github.com/Hero13rine/DualDesk/releases/download/v2.0.0-preview.1/SHA256SUMS.txt)，在可信局域网内试用，并保留两端的本机操作方式。
+Mac 应用采用临时签名，未公证。Windows 程序未签名。请先核对 [SHA-256 校验值](https://github.com/Hero13rine/DualDesk/releases/download/v2.3.0-alpha.6/SHA256SUMS.txt)，在可信局域网内试用，并保留两端的本机操作方式。
 
-需要切换显示器输入源或使用画中画？[正式版 1.0.0](https://github.com/Hero13rine/DualDesk/releases/tag/v1.0.0) 适用于[特定显示器和接线](docs/guides/1.0.md#适用范围)，独立运行，配对和配置与新版分开。
+需要切换显示器输入源？[正式版 1.0.0](https://github.com/Hero13rine/DualDesk/releases/tag/v1.0.0) 适用于[特定显示器和接线](docs/guides/1.0.md#适用范围)，独立运行，配对和配置与新版分开。
 
 ## 快速开始
 
@@ -48,7 +48,7 @@ Mac 应用采用临时签名，未公证。Windows 程序未签名。请先核�
 
 - **一次连接一台电脑。** 任一端都能发起连接，每项共享都要双方同意。重连后需重新跨过接缝才能接管键鼠。
 - **两种屏幕摆放方式。** 不同尺寸的屏幕可以两端对齐，也可以自定义错位。DualDesk 会记住布局，不改动系统显示设置。
-- **局域网传输。** 支持新复制的文本（最多 256 KiB）和 PNG 图片（最多 4 MiB）。本预览版暂不支持跨机拖文件、拖应用窗口或传输屏幕画面。
+- **局域网传输。** 支持新复制的文本（最多 256 KiB）和 PNG 图片（最多 4 MiB）。可在 Mac 查看 Windows 画面，也可发送单个不超过 64 MiB 的文件，由对方确认接收。尚不支持跨机拖动应用窗口。
 
 ## 许可证
 
@@ -68,3 +68,5 @@ DUALDESK_LOCAL_ONLY=1 ./build-devices.sh
 [快速上手与停止操作](docs/guides/preview.txt) · [更新记录](CHANGELOG.md) · [版本与发布](docs/releases.md)
 
 [使用指南](docs/guides/devices.md) · [实现与测试](Devices/README.md) · [系统架构](docs/02_系统架构设计文档_SAD.md) · [产品规划](docs/01_产品需求文档_PRD.md#交付顺序)
+
+**2.3.0-alpha.6 · 构建 13** 包含[画中画、手动交接、本机场景与单文件发送](docs/guides/devices.md)。两端均使用构建 11 或更高版本时，画面就绪可唤醒发送端，有剪贴板数据待传时画面让出本轮。混用旧端时保留原传输限制。构建 13 的 Mac 端可丢弃排队过久的空闲心跳，仍保留输入超时和按键释放保护。详见[产品路线](docs/releases.md#产品路线)和[验证范围](docs/validation-3.md)。

@@ -73,7 +73,7 @@ sealed partial class Dashboard
                 both || s.Board!=null && (!s.InputWanted || s.Edge!="") && (s.ReverseRequest=="" || s.MacEdge),
                 on=>link.Run(new(on?"shareKeys":"stopKeys","",id))));
             if(!both && (mac || win))
-                rows.Children.Add(Row(Label("旧版单向设置 · 使用"+(mac?" Mac ":" Windows ")+"键鼠",12),
+                rows.Children.Add(Row(Label("单向共享 · 使用"+(mac?" Mac ":" Windows ")+"键鼠",12),
                     ActionButton("关闭单向共享",()=>link.Run(new("stopKeys","",id)))));
         }
         else if(s.InputAvailable)

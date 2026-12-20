@@ -8,7 +8,7 @@ namespace Devices;
 
 public sealed record Peer(string Id, string Name, string Address, string Epoch,
     string Alias = "", string[]? Grants = null, string Placement = "", bool AutoInput = false, string[]? Sync = null,
-    Dictionary<string,Offset>? Layouts = null, Desk? LastDesk = null, bool AutoReverse=false, bool PadTrusted=false, Dictionary<string,string>? Fitted=null);
+    Dictionary<string,Offset>? Layouts = null, Desk? LastDesk = null, bool AutoReverse=false, bool PadTrusted=false, Dictionary<string,string>? Fitted=null, DisplayPort? Port=null, Scene[]? Scenes=null);
 public sealed record Registry(string Selected, Peer[] Peers);
 public sealed record Candidate(string Name, string Address);
 public sealed record Command(string Action, string Value = "", string Id = "", byte[]? Data = null);
@@ -16,7 +16,7 @@ public sealed record Snapshot(string Name, string Id, string[] Addresses, string
     string Online, int Remaining, Candidate[] Candidates, string Code, string Pending,
     string Ticket, string Selected, PeerView[] Peers, string[] Features, bool Clipboard, string[] Wanted, Dictionary<string,string> Sharing, bool InputAvailable, bool InputWanted, string InputSession, string Edge, int DesktopWidth, int DesktopHeight, bool Across, bool ExtendedInput, bool WindowsKey,
     bool InputRequests, string InputRequest, string RequestedEdge, string PairPlacement, bool Confirmed,
-    bool Modern, Desk? Board, MonitorRect[] Monitors, int Flash, bool ReverseAvailable, string ReverseRequest, string ReverseToken, bool CanCrossMac, bool MacEdge, bool OnMac, bool CanShare=false, bool Shared=false, bool CanFit=false, string LastStop="", bool PadBlocked=false);
+    bool Modern, Desk? Board, MonitorRect[] Monitors, int Flash, bool ReverseAvailable, string ReverseRequest, string ReverseToken, bool CanCrossMac, bool MacEdge, bool OnMac, bool CanShare=false, bool Shared=false, bool CanFit=false, string LastStop="", bool PadBlocked=false, bool CanPicture=false, Picture? Picture=null, bool PictureControl=false, HandoffView? Handoff=null, Scene[]? Scenes=null, SceneReview? Review=null,string SceneNotice="",bool CanFiles=false,FileView? TransferFile=null,string FileMessage="");
 public sealed record PeerView(string Id, string Name, string Address, string Alias, string[] Grants, string Placement, bool AutoInput, string[] Sync, Desk? LastDesk, bool AutoReverse=false, bool PadTrusted=false);
 
 public sealed partial class Link : IDisposable
@@ -57,8 +57,9 @@ public sealed partial class Link : IDisposable
     static long Now => Environment.TickCount64;
 
     public Link(string dir, IPAddress? local = null, string? label = null, int port = Port, int remotePort = Port,
-                int protocolVersion = 2, int discoveryMs = 90000, InputSink? receiver = null, bool sender = false, int inputVersion = 10)
+                int protocolVersion = 2, int discoveryMs = 90000, InputSink? receiver = null, bool sender = false, int inputVersion = 10, Func<MonitorRect,IPictureSource>? capture = null)
     {
+        this.capture=capture;
         sink = receiver;
         role = receiver != null ? "R1" : sender ? "S1" : "";
         protocol = protocolVersion;
@@ -117,7 +118,8 @@ public sealed partial class Link : IDisposable
                 live ? screens.Max(r=>r.Right)-screens.Min(r=>r.X) : width, live ? screens.Max(r=>r.Bottom)-screens.Min(r=>r.Y) : height,
                 live ? owner=="S1" : across, extendedInput, windowsKey,
                 inputRequests, request, requestedEdge, pairPlacement, confirmation?.Task.IsCompletedSuccessfully == true,modern,desk,monitors,flash,reverseAvailable,live ? sharedToken : reverseRequest,
-                live ? sharedToken : reverseToken,canCrossMac,live || macEdge,live ? owner=="R1" : onMac,canShare,live,canFit,lastStop,PadBlocked);
+                live ? sharedToken : reverseToken,canCrossMac,live || macEdge,live ? owner=="R1" : onMac,canShare,live,canFit,lastStop,PadBlocked,canPicture,picture,pictureControl,HandoffStatus(),
+                online=="" ? [] : Current.Scenes ?? [],review,sceneNotice,canFiles,job?.View,fileMessage);
         }
     }
 
@@ -169,7 +171,13 @@ public sealed partial class Link : IDisposable
                         break;
                     case "captureLost" when sharedToken!="" && cmd.Value==sharedToken && cmd.Id==online:
                         if(role=="S1") retrySharedAt=Now+1200;
-                        NoteStop(role=="S1" ? "Mac 输入监听或接收中断，已交还本机" :
+                        // Swift MacReceiver.Failure is scoped to the local helper pipe.
+                        NoteStop(role=="S1" ? cmd.Data switch {
+                            [3] => "Mac 键鼠接收超时，已交还本机",
+                            [4] => "Mac 键鼠输入在主线程排队超时，已交还本机",
+                            [5] => "Mac 键鼠接收状态异常，已交还本机",
+                            _ => "Mac 输入监听或权限中断，已交还本机"
+                        } :
                             cmd.Data is [2] ? "Windows 指针离开捕获位置，已交还本机" : "Windows 输入捕获中断，已交还本机");
                         ResetShared();
                         status="已释放键鼠，等待重新跨屏";
@@ -190,6 +198,25 @@ public sealed partial class Link : IDisposable
                         break;
                     case "macInput":
                         QueueReverse(cmd);
+                        return;
+                    case "offerFile" or "cancelFile" or "acceptFile":
+                        FileCommand(cmd);
+                        break;
+                    case "saveScene" or "deleteScene" or "previewScene" or "applyScene" or "dismissScene":
+                        SceneCommand(cmd);
+                        break;
+                    case "bindDisplay" or "unbindDisplay" or "takeDisplay" or "allowDisplay" or "seenDisplay" or "cancelDisplay":
+                        HandoffCommand(cmd);
+                        break;
+                    case "watch" or "showScreen" or "closePicture":
+                        PictureCommand(cmd);
+                        break;
+                    case "displayed":
+                        if (role=="S1" && picture?.Token==cmd.Value && awaitingDisplay)
+                        {
+                            awaitingDisplay=false;
+                            if (inputReady.CurrentCount==0) inputReady.Release();
+                        }
                         return;
                     case "suspend":
                         if (suspended.Add(cmd.Value))
@@ -286,6 +313,14 @@ public sealed partial class Link : IDisposable
                         if(cmd.Action=="trustPad") Replace(Current with { PadTrusted=true });
                         AnswerInput();
                         break;
+                    case "controlPicture" when role=="S1" && picture is {Live:true} && picture.Token==cmd.Value &&
+                        !PadBlocked && reverseRequest=="" && inputAvailable && intent=="" && !releasePending && peer?.Id==online:
+                        Grant(peer,[SendInput]);
+                        pictureControl=true;
+                        edge="";
+                        intent=Guid.NewGuid().ToString("N");
+                        status="等待 Windows 允许键鼠控制";
+                        break;
                     case "enableInput" when inputAvailable && peer != null && peer.Id == online && intent == "":
                         if (role == "R1" && inputRequests) break;
                         if (cmd.Value != "" && (role != "S1" || !IsSide(cmd.Value) || cmd.Value != peer.Placement)) break;
@@ -338,6 +373,9 @@ public sealed partial class Link : IDisposable
                         status = "已停止" + cmd.Value;
                         break;
                     case "pauseAll":
+                        FinishFile("已停止文件传输");
+                        if (phase!="") CancelHandoff();
+                        EndPicture();
                         ResetShared();
                         DisableReverse();
                         DisableInput();
@@ -392,6 +430,10 @@ public sealed partial class Link : IDisposable
                             if (cmd.Action == "deny")
                             {
                                 Pause(cmd.Value);
+                                if (job!=null && cmd.Value==(job.View.Phase is "send" or "offer" ? "发送文件" : "接收文件"))
+                                    FinishFile("文件许可已撤销");
+                                if (cmd.Value is "发送显示交接" or "接收显示交接") { Replace(Current with {Port=null}); CancelHandoff(); }
+                                if (cmd.Value==(role=="S1" ? "接收屏幕画面":"发送屏幕画面")) EndPicture();
                                 if (cmd.Value == InputGrant) { EndInput(); dirty=true; }
                                 if (cmd.Value==(role=="S1" ? ReceiveInput : SendInput)) StopReverse();
                             }
@@ -428,6 +470,14 @@ public sealed partial class Link : IDisposable
             lock (gate)
             {
                 if (lifetime.IsCancellationRequested) return;
+                if (job!=null && Now-job.Contact>60000) { FinishFile("文件传输超时"); Publish(); }
+                if (phase!="" && Now>=deadline) { CancelHandoff(); Publish(); }
+                if (picture!=null && (!picture.Live && Now-pictureSince>30000 || awaitingDisplay && Now-pictureSince>5000))
+                {
+                    EndPicture();
+                    status="画中画响应超时，已停止";
+                    Publish();
+                }
                 if(sharedToken!="" && (Now-sharedContact>1200 || Now-sharedPulse>1200))
                 {
                     ResetShared();

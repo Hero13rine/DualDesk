@@ -84,6 +84,7 @@ public sealed partial class Link
     // Bounded UTF-8 frames. TLS supplies ordering and integrity within a connection.
     sealed class Wire(SslStream stream)
     {
+        public Stream Payload => stream;
         public async Task<string> Exchange(string value, CancellationToken ct, int limit = 512)
         {
             var bytes = Encoding.UTF8.GetBytes(value);
@@ -191,15 +192,27 @@ public sealed partial class Link
             }
             while (true)
             {
-                bool sharingInput,pace;
-                lock (gate) { sharingInput=sharedToken!="" || session!="" || reverseToken!=""; pace=sharedToken!="" ? owner=="" || owner==role : reverseToken!="" ? role=="R1" : role=="S1"; }
-                if (!sharingInput) await Task.Delay(supported ? 250 : 1800, lifetime.Token);
-                else if (pace) await inputReady.WaitAsync(32, lifetime.Token);
-                // Only the current input source paces an active session.
+                int wait;
+                bool interruptible;
+                lock (gate)
+                {
+                    bool sharingInput=sharedToken!="" || session!="" || reverseToken!="";
+                    bool pace=sharedToken!="" ? owner=="" || owner==role : reverseToken!="" ? role=="R1" : role=="S1";
+                    bool live=picture?.Live==true;
+                    interruptible=live || sharingInput;
+                    wait=live ? PictureWait() : sharingInput ? (pace ? 32 : 0) :
+                        job?.View.Phase is "send" or "receive" ? 16 : supported ? 250 : 1800;
+                }
+                if (!interruptible) await Task.Delay(wait,lifetime.Token);
+                else if (wait>0) await inputReady.WaitAsync(wait,lifetime.Token);
                 using var heartbeat = CancellationTokenSource.CreateLinkedTokenSource(lifetime.Token);
                 heartbeat.CancelAfter(5000);
+                var roundStart=System.Diagnostics.Stopwatch.GetTimestamp();
+                pictureDataThisRound=false;
                 await CheckPermissions(client, wire, heartbeat.Token);
                 if (supported) await ShareRound(client,wire,heartbeat.Token);
+                lock (gate) fastPictureRound=pictureDataThisRound &&
+                    System.Diagnostics.Stopwatch.GetElapsedTime(roundStart).TotalMilliseconds<35;
             }
         }
         catch(Exception error)
@@ -244,7 +257,7 @@ public sealed partial class Link
             updated=modern;
             if (updated && dirty)
             {
-                packet=JsonSerializer.Serialize(new DeskUpdate(monitors,desk?.Key ?? "",desk?.Shift,identify,edit,!Mutual && Current.AutoInput && Current.Grants?.Contains(InputGrant)==true,desk?.FitSide ?? ""))+"\n";
+                packet=JsonSerializer.Serialize(new DeskUpdate(monitors,desk?.Key ?? "",desk?.Shift,identify,edit,!Mutual && Current.AutoInput && Current.Grants?.Contains(InputGrant)==true,desk?.FitSide ?? "",DisplayState()))+"\n";
                 dirty=false;
             }
         }
@@ -303,6 +316,8 @@ public sealed partial class Link
         waitForHint=false;
         active = client;
         online = remote;
+        if (interruptedFilePeer!=remote) fileMessage="";
+        interruptedFilePeer="";
         paused = false;
         status = "已连接";
         Publish();

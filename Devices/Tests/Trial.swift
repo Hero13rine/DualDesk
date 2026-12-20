@@ -60,6 +60,14 @@ final class SyntheticWindow: NSWindow {
         precondition(commands == ["inputkey,91,1","inputkey,86,1","inputkey,86,0","inputkey,91,0"])
         pad.stop()
         print("PASS legacy release across Command changes and exactly one control-pad Win+V")
+        pad.pictureArea=PictureCanvas.area(MonitorRect(Key:"left",X:-800,Y:0,W:800,H:600),
+            CGRect(x:-800,y:0,width:1600,height:600))
+        commands=[]
+        pad.bind("picture") { commands.append($0+$1) }
+        pad.mouseDown(with:click(200))
+        precondition(commands==["inputmove,16383,32767"])
+        pad.stop()
+        print("PASS selected negative-origin screen in scaled picture")
         w.close()
         print("PASS AppKit control pad gating, coordinates, Esc, drag outside and focus loss")
     }
@@ -68,6 +76,17 @@ final class SyntheticWindow: NSWindow {
         let app = NSApplication.shared
         app.setActivationPolicy(.accessory)
         inputTrial()
+        let tmp=FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at:tmp,withIntermediateDirectories:true)
+        let example=tmp.appendingPathComponent("sample.dat")
+        try Data([7,9]).write(to:example)
+        let alias=tmp.appendingPathComponent("link.dat")
+        try FileManager.default.createSymbolicLink(at:alias,withDestinationURL:example)
+        precondition(FilePanel.localFile([example])==example && FilePanel.localFile([tmp])==nil &&
+            FilePanel.localFile([alias])==nil && FilePanel.localFile([example,example])==nil &&
+            FilePanel.localFile([URL(string:"https://example.invalid/sample")!])==nil)
+        try FileManager.default.removeItem(at:tmp)
+        print("PASS Mac drop accepts one regular file and rejects folder, symlink, URL and multiple")
         var simulated:[CGEvent]=[]
         let receiver=MacReceiver { simulated.append($0) }
         receiver.approve("test")
@@ -94,16 +113,42 @@ final class SyntheticWindow: NSWindow {
         receiver.simulate(.init(Kind:"move",X:65535,Y:65535))
         precondition(simulated.last?.location==CGPoint(x:899,y:599))
         var invalidated=false
-        receiver.cancel={ request in invalidated=request=="edge" }
+        receiver.cancel={ request,_ in invalidated=request=="edge" }
         receiver.simulate(.init(Kind:"move",X:65535,Y:0))
         precondition(invalidated && simulated.count==10)
         print("PASS negative Mac origin, last pixel and no injection into screen gaps")
         var failedRequest=""
-        receiver.cancel={ failedRequest=$0 }
+        var failure:MacReceiver.Failure?
+        receiver.cancel={ failedRequest=$0; failure=$1 }
+        let bounds=CGRect(x:0,y:0,width:400,height:200)
+        receiver.approve("idle")
+        receiver.update("idle","idle",panels:[bounds])
+        let late=ProcessInfo.processInfo.systemUptime-0.81
+        receiver.receive(.init(Token:"idle",Events:[]),arrived:late)
+        precondition(failure==nil)
+        receiver.receive(.init(Token:"idle",Events:[]),arrived:ProcessInfo.processInfo.systemUptime)
+        let beforeLate=simulated.count
+        receiver.receive(.init(Token:"idle",Events:[.init(Kind:"enter",X:0,Y:0)]),arrived:late)
+        precondition(failedRequest=="idle" && failure == .queuedInput && simulated.count==beforeLate)
+        receiver.approve("cross")
+        receiver.update("cross","cross",panels:[bounds])
+        receiver.simulate(.init(Kind:"enter",X:0,Y:0))
+        receiver.receive(.init(Token:"cross",Events:[]),arrived:late)
+        precondition(failedRequest=="cross" && failure == .queuedInput)
+        receiver.approve("drag")
+        receiver.update("drag","drag")
+        receiver.simulate(.init(Kind:"button",X:1,Y:1))
+        receiver.receive(.init(Token:"drag",Events:[]),arrived:late)
+        precondition(failedRequest=="drag" && failure == .queuedInput && simulated.last?.type == .leftMouseUp)
+        receiver.approve("expired")
+        receiver.update("expired","expired")
+        receiver.receive(.init(Token:"expired",Events:[]),arrived:ProcessInfo.processInfo.systemUptime-1.3)
+        precondition(failedRequest=="expired" && failure == .receiveTimeout)
+        print("PASS idle heartbeat backlog, stale operation, active crossing, drag release and expiry")
         receiver.approve("shared")
         receiver.update("shared","shared")
         receiver.simulate(.init(Kind:"key",X:65,Y:1))
-        receiver.receive(.init(Token:"shared",Events:[]),arrived:ProcessInfo.processInfo.systemUptime-2)
+        receiver.receive(.init(Token:"shared",Events:[]),arrived:ProcessInfo.processInfo.systemUptime-0.7)
         precondition(failedRequest=="shared" && simulated.last?.type == .keyUp)
         print("PASS stale Mac batch releases held key and reports the interrupted request")
         receiver.approve("timeout")
@@ -611,6 +656,8 @@ final class SyntheticWindow: NSWindow {
                 data.Across=page==8
             }
             if page>=13 {
+                data.Handoff=HandoffData(Local:"HDMI 1",Remote:"DP 2",Phase:"switch",Token:"demo",Note:"请使用显示器按键切换输入。",RemoteId:"remote")
+                data.CanPicture=true
                 data.CanFit=true
                 data.LastStop="12-20 00:59:11  本机停止了键鼠共享"
                 if page != 13 {
@@ -620,6 +667,7 @@ final class SyntheticWindow: NSWindow {
                 }
             }
             precondition(data.receiverFailure == (data.Shared==true ? "captureLost":"stopMac"))
+            if page==15 { store.data=data }
             let view = NSHostingView(rootView: Home(store:store, d:data, showPreferencesInitially:page==13 || page==14).background(Color(nsColor:.windowBackgroundColor)).environment(\.colorScheme,dark ? .dark : .light))
             window.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
             window.contentView = view
@@ -629,6 +677,48 @@ final class SyntheticWindow: NSWindow {
             view.cacheDisplay(in:view.bounds, to:bitmap)
             try bitmap.representation(using:.png, properties:[:])!.write(to:URL(fileURLWithPath:page >= 4 ? "build/layout-\(page).png" : page == 3 ? "build/devices-edge.png" : connected ? "build/devices-clipboard.png" : "build/devices-\(dark).png"))
         }
+        let mock=store.data!
+        let transfer=NSHostingView(rootView:VStack {
+            PicturePicker(store:store,d:mock)
+            FilePanel(store:store,d:mock,peer:mock.Peers[0])
+            HandoffPanel(store:store,d:mock,h:mock.Handoff!)
+            ScenePanel(store:store,d:mock)
+        }.padding(16).background(Color(nsColor:.windowBackgroundColor)))
+        window.contentView=transfer
+        window.setContentSize(.init(width:620,height:480))
+        RunLoop.current.run(until:Date().addingTimeInterval(0.3))
+        let snapshot=transfer.bitmapImageRepForCachingDisplay(in:transfer.bounds)!
+        transfer.cacheDisplay(in:transfer.bounds,to:snapshot)
+        try snapshot.representation(using:.png,properties:[:])!.write(to:URL(fileURLWithPath:"build/collaboration.png"))
+        var bandPacket=Data("DDH1".utf8)+Data([0,128,0,80])
+        for color in [NSColor.systemBlue,.systemTeal,.systemOrange,.systemPurple] {
+            let image=NSImage(size:.init(width:128,height:20),flipped:false) { r in color.setFill(); r.fill(); return true }
+            let band=NSBitmapImageRep(data:image.tiffRepresentation!)!
+            let jpg=band.representation(using:.jpeg,properties:[:])!
+            if band.pixelsWide != 128 {
+                bandPacket[4]=UInt8(band.pixelsWide/256)
+                bandPacket[5]=UInt8(band.pixelsWide%256)
+                bandPacket[7]=UInt8(band.pixelsHigh*4)
+            }
+            bandPacket.append(contentsOf:withUnsafeBytes(of:UInt32(jpg.count).bigEndian,Array.init))
+            bandPacket.append(jpg)
+        }
+        var video=PictureDecoder()
+        let decoded=video.decode(.init(PictureToken:"one",Bytes:bandPacket))!
+        let delta=bandPacket.prefix(8)+Data(repeating:0,count:16)
+        precondition(video.decode(.init(PictureToken:"one",Bytes:delta)) != nil)
+        precondition(video.decode(.init(PictureToken:"two",Bytes:delta)) == nil)
+        store.data?.InputWanted=false; store.data?.PadBlocked=false; store.data?.Board=desk
+        store.data?.Picture=PictureState(Token:"one",Screen:desk.Target[0],Live:true)
+        store.viewer.image=decoded
+        let canvas=NSHostingView(rootView:PictureCanvas(store:store,viewer:store.viewer))
+        window.contentView=canvas
+        window.setContentSize(.init(width:560,height:320))
+        RunLoop.current.run(until:Date().addingTimeInterval(0.3))
+        let preview=canvas.bitmapImageRepForCachingDisplay(in:canvas.bounds)!
+        canvas.cacheDisplay(in:canvas.bounds,to:preview)
+        try preview.representation(using:.png,properties:[:])!.write(to:URL(fileURLWithPath:"build/picture-test.png"))
+        print("PASS synthetic picture canvas and per-session decoder isolation")
         window.close()
     }
 }

@@ -15,8 +15,10 @@ struct InputPad: NSViewRepresentable {
     let session: String
     let extended: Bool
     let windowsKey: Bool
+    var pictureArea:CGRect? = nil
     func makeNSView(context: Context) -> ControlSurface { ControlSurface() }
     func updateNSView(_ view: ControlSurface, context: Context) {
+        view.pictureArea = pictureArea
         view.extended = extended
         view.mapping = ShortcutMapping(windowsKey:windowsKey)
         view.bind(session) { store.send($0, $1, session) }
@@ -25,6 +27,7 @@ struct InputPad: NSViewRepresentable {
 }
 
 final class ControlSurface: NSView {
+    var pictureArea:CGRect?
     private var token = ""
     private var output: ((String,String)->Void)?
     private var timer: Timer?
@@ -39,6 +42,7 @@ final class ControlSurface: NSView {
     override var acceptsFirstResponder: Bool { true }
     override var isFlipped: Bool { true }
     override func draw(_ dirtyRect: NSRect) {
+        if pictureArea != nil { return }
         NSColor.controlAccentColor.withAlphaComponent(armed ? 0.24 : 0.09).setFill()
         NSBezierPath(roundedRect:bounds,xRadius:10,yRadius:10).fill()
         let text = (armed ? "正在控制 · 移出或按 Esc 停止" : "点击此处接管 · 首次点击仅定位") as NSString
@@ -99,7 +103,10 @@ final class ControlSurface: NSView {
         guard armed else { return false }
         let p = convert(e.locationInWindow,from:nil)
         guard window?.isKeyWindow == true, visibleRect.contains(p) else { stop(); return false }
-        emit("move,\(Int(65535*p.x/bounds.width)),\(Int(65535*p.y/bounds.height))")
+        let a = pictureArea ?? CGRect(x:0,y:0,width:1,height:1)
+        let x = min(65535,max(0,Int(65535*(a.minX+a.width*p.x/bounds.width))))
+        let y = min(65535,max(0,Int(65535*(a.minY+a.height*p.y/bounds.height))))
+        emit("move,\(x),\(y)")
         return true
     }
     override func mouseDown(with e:NSEvent) {
