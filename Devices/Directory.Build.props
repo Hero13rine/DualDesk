@@ -2,7 +2,7 @@
   <PropertyGroup>
     <!-- Increment only DualDeskBuild for internal deliveries. Release requires an explicit change. -->
     <VersionPrefix>2.3.0</VersionPrefix>
-    <DualDeskBuild>28</DualDeskBuild>
+    <DualDeskBuild>29</DualDeskBuild>
     <DualDeskChannel>Dev</DualDeskChannel>
     <VersionSuffix Condition="'$(DualDeskChannel)' == 'Dev'">dev.$(DualDeskBuild)</VersionSuffix>
     <FileVersion>$(VersionPrefix).$(DualDeskBuild)</FileVersion>

@@ -19,6 +19,38 @@ final class MacReceiver {
     private var panels:[CGRect]?
     private var samePlatform=false
     private var entered=false
+    var sharedPicture:PictureState?
+    private var scoped:PictureState?
+    private var positioned=false
+    #if TRIAL
+    var trialScreen: MonitorRect?
+    var trialFocus: Bool?
+    #endif
+    private func present(_ screen: MonitorRect) -> Bool {
+        #if TRIAL
+        if let trialScreen { return screen==trialScreen }
+        #endif
+        return MonitorRect.current().contains(screen)
+    }
+    private func focused(_ screen: MonitorRect) -> Bool {
+        #if TRIAL
+        if let trialFocus { return trialFocus }
+        #endif
+        guard let pid=NSWorkspace.shared.frontmostApplication?.processIdentifier else {return false}
+        let app=AXUIElementCreateApplication(pid)
+        var win:CFTypeRef?, position:CFTypeRef?, size:CFTypeRef?
+        guard AXUIElementCopyAttributeValue(app,kAXFocusedWindowAttribute as CFString,&win) == .success,
+              let win,CFGetTypeID(win)==AXUIElementGetTypeID() else {return false}
+        let element=win as! AXUIElement
+        var origin=CGPoint.zero,extent=CGSize.zero
+        guard AXUIElementCopyAttributeValue(element,kAXPositionAttribute as CFString,&position) == .success,
+              AXUIElementCopyAttributeValue(element,kAXSizeAttribute as CFString,&size) == .success,
+              let position,let size,CFGetTypeID(position)==AXValueGetTypeID(),CFGetTypeID(size)==AXValueGetTypeID(),
+              AXValueGetValue(position as! AXValue,.cgPoint,&origin),AXValueGetValue(size as! AXValue,.cgSize,&extent)
+        else {return false}
+        let rect=CGRect(origin:origin,size:extent)
+        return !rect.isEmpty && screen.rect.contains(CGPoint(x:rect.midX,y:rect.midY))
+    }
     private var last=0.0
     private var timer:Timer?
     private let post:(CGEvent)->Void
@@ -50,6 +82,7 @@ final class MacReceiver {
         timer=Timer(timeInterval:0.2,repeats:true) { [weak self] _ in
             guard let self else { return }
             self.cursor.pulse()
+            if let p=self.scoped,!self.keys.isEmpty,!self.focused(p.Screen) {self.fail();return}
             if ProcessInfo.processInfo.systemUptime-self.last>=1.2 { self.fail(.receiveTimeout) }
         }
         RunLoop.main.add(timer!,forMode:.common)
@@ -65,6 +98,7 @@ final class MacReceiver {
         approved=""; token=""
         cursor.restore()
         panels=nil
+        scoped=nil
         entered=false
         releaseHeld()
     }
@@ -96,6 +130,16 @@ final class MacReceiver {
     }
     private func handle(_ s:ReverseStroke) {
         if let panels {
+            if s.Kind.hasPrefix("pip:") {
+                guard !entered,let p=sharedPicture,p.FromMac==true,p.Live,s.Kind=="pip:"+p.Token,
+                      panels.contains(p.Screen.rect),present(p.Screen) else {fail();return}
+                cursor.restore()
+                releaseHeld()
+                entered=true
+                scoped=p
+                positioned=false
+                return
+            }
             if s.Kind=="enter" {
                 cursor.restore()
                 releaseHeld()
@@ -106,11 +150,17 @@ final class MacReceiver {
             if s.Kind=="leave" {
                 releaseHeld()
                 entered=false
+                if scoped != nil {scoped=nil;return}
                 if let display=panels.first(where:{$0.contains(point)}) {
                     cursor.park(at:point,on:display)
                 }
                 return
             }
+        }
+        if let p=scoped {
+            guard sharedPicture?.Token==p.Token, present(p.Screen),
+                  s.Kind=="move" || positioned, s.Kind != "key" || focused(p.Screen) else {fail();return}
+            if s.Kind=="move" {positioned=true}
         }
         apply(s)
     }
@@ -164,6 +214,7 @@ final class MacReceiver {
     private func apply(_ s:ReverseStroke) {
         switch s.Kind {
         case "move":
+            let bounds=scoped?.Screen.rect ?? self.bounds
             point=CGPoint(x:bounds.minX+CGFloat(s.X)*(bounds.width-1)/65535,
                           y:bounds.minY+CGFloat(s.Y)*(bounds.height-1)/65535)
             if let panels {

@@ -137,6 +137,7 @@ final class Store: ObservableObject {
     func releasePicture(_ id:String) { edgeControl.releasePicture(id) }
     private let receiver = MacReceiver()
     let viewer = PictureViewer()
+    private let source = MacPictureSource()
     let hardware = DisplayController()
     let shortcuts = ScreenKeys()
     var showHome:(()->Void)?
@@ -234,7 +235,9 @@ final class Store: ObservableObject {
                 var scan=buffer.endIndex
                 buffer.append(chunk)
                 while let i = buffer[scan...].firstIndex(of: 10) {
-                    if let frame = try? JSONDecoder().decode(PicturePacket.self,from:buffer[..<i]) {
+                    if let credit = try? JSONDecoder().decode(MacFrameRequest.self,from:buffer[..<i]) {
+                        DispatchQueue.main.async { self.source.request(credit,self) }
+                    } else if let frame = try? JSONDecoder().decode(PicturePacket.self,from:buffer[..<i]) {
                         let image=video.decode(frame)
                         let token=frame.PictureToken
                         DispatchQueue.main.async { self.viewer.receive(image,token,self) }
@@ -254,10 +257,15 @@ final class Store: ObservableObject {
                                     self.receiver.approve(state.macRequest)
                                 }
                             }
+                            let consent = state.Picture?.FromMac==true && state.Picture?.Live==false && state.Picture?.Token != self.data?.Picture?.Token
                             self.data = state
+                            self.source.update(state.Picture)
+                            if consent { self.showHome?() }
                             self.hardware.update(state,self)
                             self.viewer.update(state,self)
                             guard !self.otherKeyboard else {return}
+                            self.receiver.sharedPicture = state.Shared==true && state.PictureAllowed==true &&
+                                state.Picture?.FromMac==true && state.Picture?.Live==true ? state.Picture:nil
                             self.receiver.update(state.macRequest,state.macToken,panels:state.MacEdge==true ? state.Board?.local : nil, samePlatform:state.SamePlatform==true)
                             self.edgeControl.update(state)
                         }
@@ -271,7 +279,7 @@ final class Store: ObservableObject {
                     scan=buffer.startIndex
                 }
             }
-            DispatchQueue.main.async { self.receiver.stop(); self.edgeControl.stop(); self.bridge.update([:]); self.hardware.shutdown(); self.error = true; self.data = nil; self.viewer.close() }
+            DispatchQueue.main.async { self.receiver.stop(); self.edgeControl.stop(); self.bridge.update([:]); self.hardware.shutdown(); self.error = true; self.data = nil; self.source.update(nil); self.viewer.close() }
         }
     }
     func updateScreens() {
@@ -280,6 +288,13 @@ final class Store: ObservableObject {
         }
     }
     func send(_ action: String, _ value: String = "", _ id: String = "", _ bytes: Data? = nil) {
+        if action=="showScreen" || (action=="screenShortcut" && data?.item("showScreen")?.Key==value) {
+            guard CGPreflightScreenCaptureAccess() || CGRequestScreenCaptureAccess() else {
+                edgeNotice="请在系统设置中为 DualDesk 允许屏幕录制，再重新发起查看。"
+                if let d=data,let p=d.Picture,p.FromMac==true {write("closePicture",p.Token,d.Online,nil)}
+                return
+            }
+        }
         if action=="suspend" { pauses.insert(value);hardware.invalidate() }
         if action=="resume" { pauses.remove(value) }
         if action=="allowMac" || action=="trustMac" {

@@ -46,7 +46,7 @@ static class Program
         try
         {
             using var link = new Link(Path.Combine(Environment.GetFolderPath(
-                Environment.SpecialFolder.LocalApplicationData), "DualDeskDevices"), capture:screen=>new PictureSource(screen), receiver:new InputSink(RemoteInput.Send) { Desktop = RemoteInput.Desktop, Focused=RemoteInput.Focused });
+                Environment.SpecialFolder.LocalApplicationData), "DualDeskDevices"), macPicture:true, capture:screen=>new PictureSource(screen), receiver:new InputSink(RemoteInput.Send) { Desktop = RemoteInput.Desktop, Focused=RemoteInput.Focused });
             using var hardware=new FixedDisplay.Controller(link,app.Dispatcher);
             ScreenService.Refresh(link);
             Microsoft.Win32.SystemEvents.DisplaySettingsChanged+=(_,_)=>app.Dispatcher.InvokeAsync(()=>{
@@ -72,6 +72,8 @@ static class Program
             using var bridge = new ClipboardBridge(link,app.Dispatcher);
             using var parking = new CursorParking();
             using var edgeSender = new MacEdge(link);
+            var viewer=new MacPictureViewer(link,app.Dispatcher);
+            edgeSender.InPicture=()=>viewer.Controlling;
             var window = new Dashboard(link);
             void Restore() { window.Show(); window.WindowState = WindowState.Normal; window.Activate(); }
             tray.MouseClick += (_,e) => { if(e.Button==Forms.MouseButtons.Left) Restore(); };
@@ -92,7 +94,7 @@ static class Program
                 if (s.InputRequest != "" && pendingRequest != s.InputRequest && !window.IsActive)
                     tray.ShowBalloonTip(5000,"DualDesk","收到键鼠请求，打开设备中心查看并决定是否允许。",Forms.ToolTipIcon.Info);
                 pendingRequest = s.InputRequest;
-                if (s.Picture is {Live:false} ask && pendingPicture!=ask.Token && !window.IsActive)
+                if (s.Picture is {Live:false,FromMac:false} ask && pendingPicture!=ask.Token && !window.IsActive)
                     tray.ShowBalloonTip(5000,"DualDesk","收到画中画请求，请在设备中心核对屏幕。",Forms.ToolTipIcon.Info);
                 pendingPicture=s.Picture?.Token ?? "";
                 if(s.TransferFile is {Phase:"wait"} file && file.Token!=pendingFile && !window.IsActive)
@@ -104,6 +106,7 @@ static class Program
                 }
                 hardware.Update(s);
                 parking.Update(s);
+                viewer.Update(s);
                 edgeSender.Update(s);
                 var tip = s.Online == "" ? "DualDesk · 未连接 · 暂无共享" : "DualDesk · 已连接 · " + Dashboard.Sharing(s);
                 tray.Text=tip.Length>127 ? tip[..126]+"…":tip;
@@ -220,7 +223,7 @@ sealed partial class Dashboard : Window
     public static string Sharing(Snapshot s) {
         var items = new System.Collections.Generic.List<string>();
         if (s.TransferFile!=null) items.Add("文件传输");
-        if (s.Picture!=null) items.Add(s.Picture.Live ? "正在共享屏幕" : "画中画待确认");
+        if (s.Picture!=null) items.Add(s.Picture.FromMac ? "查看 Mac 画面" : s.Picture.Live ? "正在共享屏幕" : "画中画待确认");
         if (s.Wanted.Length > 0) items.Add(ClipboardStatus(s));
         if (s.Shared) items.Add(s.OnMac ? "正在使用本机键鼠" : s.Across ? "正在使用 "+s.DeviceTitle()+" 的键鼠" : "键鼠共享就绪");
         else if (s.ReverseRequest!="") items.Add(s.ReverseToken=="" ? "等待 Mac 允许" : s.MacEdge ? (s.OnMac ? "正在控制 Mac · Esc 停止" : "跨屏到 Mac 已就绪") : "Mac 控制区已就绪");
@@ -258,7 +261,7 @@ sealed partial class Dashboard : Window
         timer.Text = "剩余 " + s.Remaining + " 秒";
         if (previous != s.Online && s.Online != "") selection = s.Online;
         if (signature=="" && previous=="" && selection=="" && !IsLoaded) selection=s.Selected;
-        if (s.Hardware?.Phase=="offer" || s.InputRequest != "" && lastRequest != s.InputRequest || s.Picture is {Live:false} ask && ask.Token!=lastPicture)
+        if (s.Hardware?.Phase=="offer" || s.InputRequest != "" && lastRequest != s.InputRequest || s.Picture is {Live:false,FromMac:false} ask && ask.Token!=lastPicture)
         {
             selection = s.Online;
             detail.ScrollToTop();
@@ -390,7 +393,7 @@ sealed partial class Dashboard : Window
         }
         string id = peer.Id;
         if(s.Online==id && s.Hardware is {} hw) Add(HardwarePanel(s,hw));
-        if (s.Online==id && s.Picture is {} picture)
+        if (s.Online==id && s.Picture is {FromMac:false} picture)
         {
             var m=picture.Screen;
             int number=Array.IndexOf(s.Monitors,m)+1;
@@ -399,6 +402,13 @@ sealed partial class Dashboard : Window
             var stop=ActionButton(picture.Live ? "停止共享屏幕":"拒绝",()=>link.Run(new("closePicture",picture.Token,id)));
             Add(picture.Live ? stop : Row(ActionButton("允许共享此屏幕并记住",()=>link.Run(new("showScreen",picture.Token,id)),true),
                 stop,ActionButton("显示屏幕编号",()=>ScreenService.Identify(s.Monitors))));
+        }
+        if(s.Online==id && s.Picture is {FromMac:true} mac) {
+            Add(Label(mac.Live ? "正在查看 Mac 屏幕":"等待 Mac 允许共享",18));
+            Add(ActionButton(mac.Live ? "停止画中画":"取消查看",()=>link.Run(new("closePicture",mac.Token,id))));
+        } else if(s.Online==id && s.Picture==null) {
+            foreach(var choice in s.ScreenMenu ?? [])
+                if(choice.Kind=="watch") Add(ActionButton(choice.Title,()=>link.Run(new("screenShortcut",choice.Key,id))));
         }
         if(s.Online==id && s.Modern) Add(SharingPanel(s,peer));
         if(s.Online==id && s.CanFiles) Add(FilesPanel(s,peer));

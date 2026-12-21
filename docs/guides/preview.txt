@@ -23,7 +23,10 @@ The app interface is in Simplified Chinese.
 
 To remove this pairing, unpair in Settings on each side. Quit both clients
 before switching builds. The separate 1.0 display utilities keep their own
-configuration and pairing. This preview does not switch monitor inputs.
+configuration and pairing. Screen viewing alone never switches inputs.
+To view a Mac screen from Windows, choose the screen in the tray. Approve
+it on Mac and allow screen recording. Control needs separate shared input.
+Only explicitly supported display handoff can change monitor inputs.
 
 DualDesk · 多台电脑，一个工作空间。
 
@@ -45,4 +48,6 @@ Mac 为临时签名，未公证。Windows 未签名。先暂停其他共享键�
    关闭主窗口仍会共享。
 
 解除配对时在两台电脑的设置中分别移除另一台电脑。换版前先退出两端程序。
-1.0 的显示器工具使用独立配置和配对。本预览版不会切换实体显示器输入源。
+1.0 的显示器工具使用独立配置和配对。单独查看画面不会切源。
+Windows 在托盘选 Mac 屏幕，Mac 端核对后允许共享并授予屏幕录制权限。
+操作画面还需双方启用键鼠共享。仅适配接线的显示器交接可以切换实体输入源。

@@ -319,8 +319,8 @@ struct QuickPanel:View {
     @ViewBuilder func picture(_ d:StateData)->some View {
         HStack {
             if let stop=d.item("stop"){
-                Button {run(stop)} label:{Label("关闭画中画",systemImage:"pip.exit")}.help(stop.Title)
-                if d.Picture?.Live==true {Button("显示浮窗"){store.viewer.show()}}
+                Button {run(stop)} label:{Label(d.Picture?.FromMac==true ? (d.Picture?.Live==true ? "停止共享":"拒绝共享"):"关闭画中画",systemImage:"pip.exit")}.help(stop.Title)
+                if d.Picture?.Live==true && d.Picture?.FromMac != true {Button("显示浮窗"){store.viewer.show()}}
             } else {
                 if let wide=d.item("wide"){Button {run(wide)} label:{Label("横屏画中画",systemImage:"pip")}}
                 let screens=(d.ScreenMenu ?? []).filter{$0.Kind=="watch"}
@@ -376,7 +376,7 @@ struct QuickPanel:View {
                     }
                     if MonitorSettings.target==nil {report()} else {monitor.refresh(store,completion:report)}
                 }.disabled(monitor.busy)
-                Button("测 300 帧"){store.viewer.measure()}.disabled(d.Picture?.Live != true)
+                Button("测 300 帧"){store.viewer.measure()}.disabled(d.Picture?.Live != true || d.Picture?.FromMac==true)
                 Button("查看记录"){NSWorkspace.shared.open(ScreenReport.file)}.disabled(!FileManager.default.fileExists(atPath:ScreenReport.file.path))
             }.controlSize(.small)
             Button("内屏救援面板  ⌃⌥⌘0"){store.hardware.showRecovery(store)}

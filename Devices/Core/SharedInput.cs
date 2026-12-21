@@ -19,10 +19,10 @@ public sealed partial class Link
     long picturePulse;
     void PictureInput(Command cmd)
     {
-        if(!PictureAllowed || role!="S1" || samePlatform || sharedToken=="" || !Offering ||
+        if(!PictureAllowed || SendingPicture || samePlatform || sharedToken=="" || !Offering ||
            picture is not {Live:true} p || cmd.Id!=sharedToken+p.Token) return;
         if(cmd.Value=="enter,0,0"){
-            if(sharedPicture || owner=="R1") return;
+            if(sharedPicture || owner!="" || outgoing.Count!=0) return;
             if(outgoing.Count>=128) { ResetShared(); Publish(); return; }
             outgoing.Add(new("pip:"+p.Token,0));
             sharedPicture=true;
@@ -31,7 +31,7 @@ public sealed partial class Link
         } else if(!sharedPicture) return;
         if(cmd.Value=="pulse"){ picturePulse=Now; return; }
         if(cmd.Value=="leave,0,0") sharedPicture=false;
-        SharedCommand(new("input",cmd.Value,sharedToken));
+        SharedCommand(new(role=="S1" ? "input":"macInput",cmd.Value,sharedToken));
     }
     readonly List<Stroke> outgoing=new();
     bool Mutual => canShare && online!="" && Current.AutoInput && Current.AutoReverse;
@@ -79,7 +79,8 @@ public sealed partial class Link
     {
         foreach(var s in events)
         {
-            if(IsPictureStart(s) && activeSource=="" && source=="S1" && !samePlatform){
+            if(IsPictureStart(s) && activeSource=="" && !samePlatform && PictureAllowed &&
+               picture is {Live:true} p && s.Kind=="pip:"+p.Token && source==(p.FromMac ? "R1":"S1")){
                 activeSource=source;
                 continue;
             }
@@ -146,7 +147,13 @@ public sealed partial class Link
                 ResetShared(); Publish(); return;
             }
             if(next!=owner) { owner=next; Publish(); }
-            if(role=="S1") ReverseReceived?.Invoke(new(key,other.Events));
+            if(role=="S1") {
+                foreach(var s in other.Events){
+                    if(IsPictureStart(s)) receivingPicture=true;
+                    if(s.Kind=="leave") receivingPicture=false;
+                }
+                ReverseReceived?.Invoke(new(key,other.Events));
+            }
             else foreach(var s in other.Events)
             {
                 if(s.Kind is "enter" or "leave") receivingPicture=false;

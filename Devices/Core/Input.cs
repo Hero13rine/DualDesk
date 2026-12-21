@@ -69,7 +69,7 @@ public sealed partial class Link
     }
     static bool IsPictureStart(Stroke s)=>s.Kind?.StartsWith("pip:",StringComparison.Ordinal)==true;
     bool StartPictureInput(Stroke s){
-        if(!PictureAllowed || picture is not {Live:true} p || s.Kind!="pip:"+p.Token || !sink!.Release()) return false;
+        if(!SendingPicture || !PictureAllowed || picture is not {Live:true} p || s.Kind!="pip:"+p.Token || !sink!.Release()) return false;
         receivingPicture=true;
         return true;
     }

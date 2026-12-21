@@ -5,6 +5,7 @@ struct PictureState: Decodable {
     let Token:String
     let Screen:MonitorRect
     let Live:Bool
+    var FromMac:Bool?
 }
 
 struct PicturePacket: Decodable {
@@ -32,7 +33,12 @@ struct PicturePicker:View {
         HStack {
             Label("画中画",systemImage:"pip").font(.headline)
             Spacer()
-            if let p=d.Picture {
+            if let p=d.Picture,p.FromMac==true {
+                let number=(d.Monitors.firstIndex(of:p.Screen) ?? -1)+1
+                Text((p.Live ? "正在共享":"请求查看")+" · 屏幕 "+String(number))
+                if !p.Live {Button("允许并记住") {store.send("showScreen",p.Token,d.Online)}}
+                Button(p.Live ? "停止共享":"拒绝"){store.send("closePicture",p.Token,d.Online)}
+            } else if let p=d.Picture {
                 Text(p.Live ? "正在查看 Windows" : "正在连接 Windows 画面").foregroundStyle(.secondary)
                 if p.Live { Button("显示浮窗") { store.viewer.show() } }
                 Button(p.Live ? "停止":"取消") { store.send("closePicture",p.Token,d.Online) }
@@ -147,7 +153,7 @@ final class PictureViewer:NSObject,ObservableObject,NSWindowDelegate {
         token=""
     }
     func update(_ d:StateData,_ store:Store) {
-        guard let p=d.Picture,p.Live else { close(); return }
+        guard let p=d.Picture,p.Live,p.FromMac != true else { close(); return }
         if token==p.Token { return }
         close()
         self.store=store

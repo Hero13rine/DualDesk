@@ -8,7 +8,7 @@ public sealed partial class Link
     sealed record DisplayWire(string Token, string Mode, string Phase);
     // Only the original requester may continue, after the matching camera and
     // native layout have both stopped. Clear on disconnect, timeout or cancellation.
-    record ScreenInfo(string Version,bool ViewOnly,string Stopped,string Restored,bool Scoped=false,bool SupportsPlan=false,DisplayPlan? Plan=null);
+    record ScreenInfo(string Version,bool ViewOnly,string Stopped,string Restored,bool Scoped=false,bool SupportsPlan=false,DisplayPlan? Plan=null,bool MacPicture=false);
     record PendingSwitch(string Picture,string Layout,long Until,string Retry="");
     ScreenInfo? remoteScreen;
     PendingSwitch? pendingSwitch;
@@ -16,7 +16,7 @@ public sealed partial class Link
     public static string Product => ProductVersion.Split("-dev.") is [_,var build] ? "开发版 · Build "+build : ProductVersion;
     static readonly string ProductVersion=typeof(Link).Assembly.GetCustomAttributes(typeof(System.Reflection.AssemblyInformationalVersionAttribute),false)
         .OfType<System.Reflection.AssemblyInformationalVersionAttribute>().First().InformationalVersion.Split('+')[0];
-    ScreenInfo LocalScreen()=>new(Product,viewOnly || externalInput,stoppedPicture,restoredLayout,true,true,role=="R1" && displayAdapter ? localPlan:null);
+    ScreenInfo LocalScreen()=>new(Product,viewOnly || externalInput,stoppedPicture,restoredLayout,true,true,role=="R1" && displayAdapter ? localPlan:null,macPicture);
     DisplayPlan? localPlan;
     DisplayPlan? ActivePlan => role=="R1" ? localPlan:remoteScreen?.Plan;
     static string ModeScope(DisplaySession d)=>d.Plan?.Scope(d.Mode) ?? d.Mode;
@@ -32,7 +32,7 @@ public sealed partial class Link
         return screens.SingleOrDefault(s=>s is {X:1080,Y:0,W:2560,H:1440});
     }
     bool CanSwitch=>DisplayAvailable && phase=="" && pendingSwitch==null && remoteScreen?.Scoped==true &&
-        picture is {Live:true} && (display==null || display is {Mode:"wide",Phase:"active"});
+        picture is {Live:true,FromMac:false} && (display==null || display is {Mode:"wide",Phase:"active"});
     void CancelSwitch(){
         if(pendingSwitch==null) return;
         pendingSwitch=null;
@@ -97,7 +97,7 @@ public sealed partial class Link
             return;
         }
         if(online=="" || cmd.Id!=online) return;
-        if(cmd.Action=="retryPicture" && role=="S1" && picture is {Live:true} live && cmd.Value==live.Token &&
+        if(cmd.Action=="retryPicture" && !SendingPicture && role=="S1" && picture is {Live:true} live && cmd.Value==live.Token &&
             remoteScreen?.Scoped==true && (display==null || CanSwitch)){
             pendingSwitch=new(cmd.Value,display?.Token ?? "",Now+20000,live.Screen.Key);
             EndPicture();

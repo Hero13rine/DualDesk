@@ -167,6 +167,78 @@ try
         throw new Exception(label);
     }
     {
+        // Mixed pair, separate screen identities, no operating system capture or input.
+        var macPanel=new MonitorRect("macInternal",0,0,1470,956);
+        using var origin=new Link(Path.Combine(root.FullName,"mac-camera"),IPAddress.Loopback,"Mac",49781,49782,sender:true,macPicture:true);
+        using var viewer=new Link(Path.Combine(root.FullName,"win-viewer"),IPAddress.Loopback,"PC",49782,49781,
+            receiver:new InputSink(_=>true){Desktop=()=>(1280,720)},capture:_=>throw new Exception("wrong camera"),macPicture:true);
+        var macId=origin.View().Id;var pcId=viewer.View().Id;
+        var credits=new System.Collections.Concurrent.ConcurrentQueue<MacFrameRequest>();
+        var delivered=new System.Collections.Concurrent.ConcurrentQueue<PictureFrame>();
+        var keys=new System.Collections.Concurrent.ConcurrentQueue<Stroke>();
+        origin.MacFrameRequested+=credits.Enqueue;
+        viewer.Frame+=delivered.Enqueue;
+        origin.ReverseReceived+=batch=>{foreach(var e in batch.Events) keys.Enqueue(e);};
+        origin.Run(new("screens",JsonSerializer.Serialize(new[]{macPanel})));
+        viewer.Run(new("screens",JsonSerializer.Serialize(new[]{rect})));
+        origin.Run(new("add"));viewer.Run(new("add"));
+        viewer.Run(new("pair","127.0.0.1"));
+        await Eventually(()=>origin.View().Code!="" && viewer.View().Code==origin.View().Code,"reverse picture pair");
+        foreach(var n in new[]{origin,viewer}) n.Run(new("yes","",n.View().Ticket));
+        await Eventually(()=>viewer.View().ScreenMenu.Any(i=>i.Kind=="watch" && i.Title.Contains("1470")),"Mac display available from Windows");
+        viewer.Run(new("watch",rect.Key,macId));
+        if(viewer.View().Picture!=null) throw new Exception("wrong source");
+        async Task<string> RequestMac(){
+            viewer.Run(new("watch",macPanel.Key,macId));
+            var token=viewer.View().Picture.Token;
+            await Eventually(()=>origin.View().Picture?.Token==token,"Mac receives selected screen");
+            return token;
+        }
+        var refused=await RequestMac();
+        origin.Run(new("closePicture",refused,pcId));
+        await Eventually(()=>viewer.View().Picture==null && credits.IsEmpty,"reverse rejection before capture");
+        var approved=await RequestMac();
+        origin.Run(new("showScreen",refused,pcId));
+        if(!credits.IsEmpty) throw new Exception("old approval");
+        origin.Run(new("showScreen",approved,pcId));
+        await Eventually(()=>credits.Count==1 && viewer.View().Picture?.Live==true,"reverse approval grants one capture only");
+        credits.TryDequeue(out var firstCredit);
+        var synthetic=new byte[148000];synthetic[0]=20;synthetic[^1]=95;
+        origin.Run(new("macFrame",firstCredit.MacDemand,refused,synthetic));
+        origin.Run(new("macFrame","old",approved,synthetic));
+        await Task.Delay(140);
+        if(!delivered.IsEmpty) throw new Exception("stale image accepted");
+        origin.Run(new("macFrame",firstCredit.MacDemand,approved,synthetic));
+        await Eventually(()=>delivered.TryPeek(out var frame) && frame.PictureToken==approved && frame.Bytes.SequenceEqual(synthetic),"reverse frame reassembly");
+        if(viewer.View().Shared) throw new Exception("screen grant implies input");
+        viewer.Run(new("displayed",approved,macId));
+        origin.Run(new("shareKeys","",pcId));
+        viewer.Run(new("shareKeys","",macId));
+        await Eventually(()=>origin.View().Shared && viewer.View().Shared,"separate input grant");
+        var session=viewer.View().ReverseToken;
+        void Input(string value)=>viewer.Run(new("pictureInput",value,session+approved));
+        Input("enter,0,0");Input("move,100,240");Input("button,1,1");Input("button,1,0");Input("leave,0,0");
+        await Eventually(()=>keys.Count==5 && keys.First().Kind=="pip:"+approved && keys.Last().Kind=="leave","scoped reverse input, first click and release");
+        viewer.Run(new("viewOnly","on"));
+        Input("enter,0,0");Input("move,4,6");
+        await Eventually(()=>origin.View().PeerViewOnly,"view only at Windows");
+        if(keys.Count!=5) throw new Exception("view only leak");
+        viewer.Run(new("closePicture",approved,macId));
+        await Eventually(()=>origin.View().Picture==null,"Windows closes Mac capture");
+        credits.Clear();
+        _=await RequestMac();
+        await Eventually(()=>credits.Count==1 && viewer.View().Picture?.Live==true,"Mac permission remembered");
+        origin.Run(new("deny","发送屏幕画面",pcId));
+        await Eventually(()=>viewer.View().Picture==null,"Mac revoke stops viewer");
+        credits.Clear();
+        var renewed=await RequestMac();
+        if(!credits.IsEmpty || origin.View().Picture.Live) throw new Exception("revoked consent reused");
+        origin.Run(new("showScreen",renewed,pcId));
+        await Eventually(()=>credits.Count==1,"renewed grant");
+        origin.Run(new("stop"));
+        await Eventually(()=>viewer.View().Picture==null && origin.View().Picture==null,"disconnect cancels reverse capture");
+    }
+    {
         int opened=0,closed=0,frames=0;
         bool pictureFocus=true;
         var pipEvents=new System.Collections.Concurrent.ConcurrentQueue<Stroke>();
@@ -185,6 +257,9 @@ try
         await Eventually(()=>mac.View().Code!="" && mac.View().Code==win.View().Code,"picture pairing");
         foreach(var node in new[]{mac,win}) node.Run(new("yes","",node.View().Ticket));
         await Eventually(()=>mac.View().CanPicture && mac.View().Board!=null,"picture capability");
+        win.Run(new("watch",rect.Key,mid));
+        if(win.View().Picture!=null || win.View().ScreenMenu.Any(i=>i.Kind=="watch")) throw new Exception("unsupported reverse picture");
+        Console.WriteLine("PASS no reverse viewing on original adapters");
         mac.Frame+=frame=>{
             if (frame.Bytes.Length==96000 && frame.Bytes[0]==7 && frame.Bytes[^1]==93) Interlocked.Increment(ref frames);
         };

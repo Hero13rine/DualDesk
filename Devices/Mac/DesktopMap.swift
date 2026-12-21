@@ -8,13 +8,16 @@ struct MonitorRect: Codable, Equatable {
 
     static func current() -> [MonitorRect] {
         NSScreen.screens.compactMap { screen in
-            guard let id = screen.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? UInt32,
-                  let reference = CGDisplayCreateUUIDFromDisplayID(id)?.takeRetainedValue() else { return nil }
-            let uuid = CFUUIDCreateString(nil,reference) as String
-            let key = SHA256.hash(data:Data(uuid.utf8)).prefix(12).map { String(format:"%02x",$0) }.joined()
-            let r = CGDisplayBounds(id)
-            return MonitorRect(Key:key,X:Int(r.minX),Y:Int(r.minY),W:Int(r.width),H:Int(r.height))
+            guard let id = screen.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? UInt32 else { return nil }
+            return current(id)
         }.sorted { $0.Key < $1.Key }
+    }
+    static func current(_ id:CGDirectDisplayID) -> MonitorRect? {
+        guard let reference = CGDisplayCreateUUIDFromDisplayID(id)?.takeRetainedValue() else { return nil }
+        let uuid = CFUUIDCreateString(nil,reference) as String
+        let key = SHA256.hash(data:Data(uuid.utf8)).prefix(12).map { String(format:"%02x",$0) }.joined()
+        let r = CGDisplayBounds(id)
+        return MonitorRect(Key:key,X:Int(r.minX),Y:Int(r.minY),W:Int(r.width),H:Int(r.height))
     }
 }
 struct Offset: Codable, Equatable { let X,Y:Int }

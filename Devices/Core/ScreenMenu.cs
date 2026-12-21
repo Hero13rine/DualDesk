@@ -12,7 +12,7 @@ public sealed partial class Link
     IEnumerable<Choice> ScreenChoices()
     {
         if(recovery!="" || online=="" || suspended.Count!=0) yield break;
-        bool viewer=role=="S1";
+        bool viewer=picture==null ? role=="S1" : !SendingPicture;
         if(pendingSwitch is {} pending){
             yield return new("正在收回画中画，等待两端确认");
             yield return new("取消切换","cancelSwitch",pending.Picture);
@@ -35,11 +35,12 @@ public sealed partial class Link
         } else if(picture==null && desk!=null) {
             if(CanStartDisplay("dual")) yield return new("使用 Windows 双屏","displayStart","dual");
             if(viewer && CanStartDisplay("wide")) yield return new("临时扩展画中画","displayStart","wide");
-            if(viewer && canPicture){
-                for(int i=0;i<desk.Target.Length;i++){
-                    var m=desk.Target[i];
-                    var title=$"查看 Windows 屏幕 {i+1} · {m.W} × {m.H}";
-                    yield return m.W<=4096 && m.H<=4096 && m.H%4==0
+            if(viewer ? canPicture : CanMacPicture){
+                var screens=viewer ? desk.Target:desk.Source;
+                for(int i=0;i<screens.Length;i++){
+                    var m=screens[i];
+                    var title=$"查看 {(viewer ? "Windows":"Mac")} 屏幕 {i+1} · {m.W} × {m.H}";
+                    yield return FitsMacPicture(m) && (!viewer || m.H%4==0)
                         ? new(title,"watch",m.Key) : new(title+"（尺寸不支持）");
                 }
             }
@@ -48,7 +49,7 @@ public sealed partial class Link
         }
         if(picture is {} p){
             var m=p.Screen;
-            int number=Array.IndexOf(viewer ? desk?.Target ?? [] : monitors,m)+1;
+            int number=Array.IndexOf(viewer ? (p.FromMac ? desk?.Source:desk?.Target) ?? [] : monitors,m)+1;
             string label=number>0 ? $"屏幕 {number} · {m.W} × {m.H}" : "屏幕已变化";
             if(!p.Live && !viewer && number>0)
                 yield return new("允许共享并记住 · "+label,"showScreen",p.Token);

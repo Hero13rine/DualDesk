@@ -4,6 +4,9 @@
 
 ## Unreleased · 未发布
 
+- Windows can request one Mac screen in a floating viewer. Mac approval and screen recording access are required. Interaction uses separately authorized shared input. Experimental, pending live desktop validation.
+- Build 29 增加 Windows 查看 Mac 屏幕的实验入口。首次按屏幕授权，键鼠控制另行授权。真实桌面采集和操作仍待验收。
+
 - Internal builds use a single increasing build number. Public downloads remain at 2.3.0-alpha.7.
 - 从 Build 28 起，内部交付仅递增构建号，正式发布单独管理。历史预览包继续保留。
 

@@ -67,13 +67,14 @@ public sealed partial class Link : IDisposable
     long nextTry;
     public event Action<Snapshot>? Changed;
     static string Pin(X509Certificate2 c) => c.GetCertHashString(HashAlgorithmName.SHA256);
-    static string Clean(string s) => new(s.Where(c => char.IsLetterOrDigit(c) || " -_().".Contains(c)).Take(40).ToArray());
+    static string Clean(string s) => new(s.Where(c => char.IsLetterOrDigit(c) || " -_().·".Contains(c)).Take(40).ToArray());
     static long Now => Environment.TickCount64;
 
     public Link(string dir, IPAddress? local = null, string? label = null, int port = Port, int remotePort = Port,
-                int protocolVersion = 2, int discoveryMs = 90000, InputSink? receiver = null, bool sender = false, int inputVersion = 11, Func<MonitorRect,IPictureSource>? capture = null, IEnumerable<string>? initialSuspension=null, bool externalKeyboard=false)
+                int protocolVersion = 2, int discoveryMs = 90000, InputSink? receiver = null, bool sender = false, int inputVersion = 11, Func<MonitorRect,IPictureSource>? capture = null, IEnumerable<string>? initialSuspension=null, bool externalKeyboard=false, bool macPicture=false)
     {
         this.capture=capture;
+        this.macPicture=macPicture;
         externalInput=externalKeyboard && sender && receiver==null;
         sink = receiver;
         role = receiver != null ? "R1" : sender ? "S1" : "";
@@ -216,6 +217,7 @@ public sealed partial class Link : IDisposable
                 if ((recovery!="" || externalInput) && cmd.Action is "enableInput" or "always" or "startInput" or "startEdge" or "shareKeys"
                     or "controlPicture" or "allowMac" or "trustMac" or "rememberMac") return;
                 if (reverseRequest!="" && cmd.Action is "enableInput" or "always" or "startInput" or "startEdge" or "acceptInput") return;
+                if(cmd.Action=="macFrame"){ ReceiveMacFrame(cmd); return; }
                 if(cmd.Action=="pictureInput"){ PictureInput(cmd); return; }
                 if(sharedToken!="" && cmd.Action is "input" or "macInput") { SharedCommand(cmd); return; }
                 if(PadBlocked && cmd.Action is "startInput" or "always" or "rememberMac" or "requestMacEdge" or "startEdge" or "enableInput" or "requestMac") return;
@@ -290,7 +292,7 @@ public sealed partial class Link : IDisposable
                         if(display==null && pendingSwitch==null || cmd.Action!="watch") PictureCommand(cmd);
                         break;
                     case "displayed":
-                        if (role=="S1" && picture?.Token==cmd.Value && awaitingDisplay)
+                        if (!SendingPicture && picture?.Token==cmd.Value && awaitingDisplay)
                         {
                             awaitingDisplay=false;
                             if (inputReady.CurrentCount==0) inputReady.Release();
@@ -393,7 +395,7 @@ public sealed partial class Link : IDisposable
                         else Grant(peer,[ReceiveInput]);
                         AnswerInput();
                         break;
-                    case "controlPicture" when PictureAllowed && role=="S1" && picture is {Live:true} && picture.Token==cmd.Value &&
+                    case "controlPicture" when !SendingPicture && PictureAllowed && role=="S1" && picture is {Live:true} && picture.Token==cmd.Value &&
                         !PadBlocked && reverseRequest=="" && inputAvailable && intent=="" && !releasePending && peer?.Id==online:
                         Grant(peer,[SendInput]);
                         pictureControl=true;
@@ -529,7 +531,7 @@ public sealed partial class Link : IDisposable
                                 if (cmd.Value is "发送显示交接" or "接收显示交接") { CancelSwitch(); CancelHandoff(); FinishDisplay(); }
                                 if(cmd.Value is "发送屏幕画面" or "接收屏幕画面") CancelSwitch();
                                 if (clearScreen && display?.Mode=="wide") FinishDisplay();
-                                if (cmd.Value==(role=="S1" ? "接收屏幕画面":"发送屏幕画面")) EndPicture();
+                                if (cmd.Value==(SendingPicture ? "发送屏幕画面":"接收屏幕画面")) EndPicture();
                                 if (cmd.Value == InputGrant) { EndInput(); dirty=true; }
                                 if (cmd.Value==(role=="S1" ? ReceiveInput : SendInput)) StopReverse();
                             }
@@ -577,14 +579,14 @@ public sealed partial class Link : IDisposable
                 if(pendingSwitch!=null && Now>=pendingSwitch.Until){ CancelSwitch(); Publish(); }
                 if(display!=null && Now>=displayDeadline){ FinishDisplay("交接超时，已取消"); Publish(); }
                 if (phase!="" && Now>=deadline) { CancelHandoff(); Publish(); }
-                if (picture!=null && (!picture.Live && Now-pictureSince>30000 || awaitingDisplay && Now-pictureSince>5000))
+                if (picture!=null && (!picture.Live && Now-pictureSince>30000 || (awaitingDisplay || macDemand!="") && Now-pictureSince>5000))
                 {
                     EndPicture();
                     status="画中画响应超时，已停止";
                     Publish();
                 }
                 // Foreground can move without another keystroke. Do not leave Ctrl held.
-                if(receivingPicture && sink!.HoldingKey && PictureFocusLost){
+                if(receivingPicture && sink?.HoldingKey==true && PictureFocusLost){
                     NoteStop(FocusLost);
                     ReleasePictureInput();
                     Publish();

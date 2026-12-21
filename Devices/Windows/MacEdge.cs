@@ -39,6 +39,7 @@ sealed class MacEdge : IDisposable
     long nextPulse,quietUntil;
     bool away,shared;
 
+    public Func<bool>? InPicture {get;set;}
     public MacEdge(Link service)
     {
         link=service;
@@ -94,6 +95,7 @@ sealed class MacEdge : IDisposable
             if(p!=anchor) Cancel(2);
             return;
         }
+        if(InPicture?.Invoke()==true) { previous=p;quietUntil=now+250;return; }
         var old=previous;
         previous=p;
         if(p==old || now<quietUntil || travel==null) return;

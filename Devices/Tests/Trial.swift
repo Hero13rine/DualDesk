@@ -244,6 +244,14 @@ final class SyntheticWindow: NSWindow {
         for i in 1...300 {timing.record(1+Double(i)*0.05)}
         precondition(timing.count==300)
         print("PASS bounded decode interval samples, percentile rank, stalls and FPS")
+        let synthetic=CGContext(data:nil,width:360,height:220,bitsPerComponent:8,bytesPerRow:0,
+            space:CGColorSpaceCreateDeviceRGB(),bitmapInfo:CGImageAlphaInfo.premultipliedLast.rawValue)!
+        synthetic.setFillColor(CGColor(red:0.12,green:0.43,blue:0.96,alpha:1))
+        synthetic.fill(CGRect(x:0,y:0,width:360,height:220))
+        let jpeg=MacPictureSource.encode(synthetic.makeImage()!)!
+        let jpegDecoded=CGImageSourceCreateImageAtIndex(CGImageSourceCreateWithData(jpeg as CFData,nil)!,0,nil)!
+        precondition(jpegDecoded.width==360 && jpegDecoded.height==220)
+        print("PASS Mac picture synthetic JPEG encoding and size")
         try recoveryTrial()
         inputTrial()
         let tmp=FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
@@ -275,6 +283,25 @@ final class SyntheticWindow: NSWindow {
         receiver.stop()
         precondition(simulated.count==8)
         print("PASS Mac synthetic reverse pointer, drag, Ctrl+C and release without posting")
+        var scopedEvents:[CGEvent]=[]
+        let scopedReceiver=MacReceiver { scopedEvents.append($0) }
+        let remotePanel=MonitorRect(Key:"syntheticMac",X:-1470,Y:100,W:1470,H:956)
+        scopedReceiver.trialScreen=remotePanel
+        scopedReceiver.trialFocus=true
+        scopedReceiver.approve("reverse")
+        scopedReceiver.update("reverse","shared",panels:[CGRect(x:0,y:0,width:1280,height:720),remotePanel.rect])
+        scopedReceiver.sharedPicture=PictureState(Token:"view",Screen:remotePanel,Live:true,FromMac:true)
+        scopedReceiver.simulate(.init(Kind:"pip:view",X:0,Y:0))
+        scopedReceiver.simulate(.init(Kind:"move",X:65535,Y:0))
+        scopedReceiver.simulate(.init(Kind:"button",X:1,Y:1))
+        scopedReceiver.simulate(.init(Kind:"key",X:65,Y:1))
+        scopedReceiver.trialFocus=false
+        scopedReceiver.simulate(.init(Kind:"key",X:66,Y:1))
+        precondition(scopedEvents.map{$0.type} == [.mouseMoved,.leftMouseDown,.keyDown,.leftMouseUp,.keyUp])
+        precondition(scopedEvents.first?.location==CGPoint(x:-1,y:100))
+        scopedReceiver.stop()
+        precondition(scopedEvents.count==5)
+        print("PASS reverse picture selected screen, foreground loss and release without posting")
         var twinEvents:[CGEvent]=[]
         let twin=MacReceiver { twinEvents.append($0) }
         twin.approve("twin")
