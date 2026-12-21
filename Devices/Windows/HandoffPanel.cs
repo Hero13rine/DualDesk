@@ -5,13 +5,38 @@ namespace Devices;
 
 sealed partial class Dashboard
 {
+    StackPanel HardwarePanel(Snapshot s,DisplaySession h)
+    {
+        var panel=new StackPanel();
+        void Send(string action) => link.Run(new(action,h.Token,s.Online));
+        if(h.Plan!=null) panel.Children.Add(Label("已验证布局 · "+h.Plan.Description));
+        string mode=h.Mode=="wide" ? "临时扩展画中画":"Windows 双屏";
+        var transition=s.ScreenMenu?.FirstOrDefault(i=>i.Kind=="cancelSwitch" || i.Kind=="dual" && s.Picture!=null);
+        if(transition!=null) panel.Children.Add(ActionButton(transition.Title,()=>link.Run(new("screenShortcut",transition.Key,s.Online))));
+        if(h.Phase=="idle" && transition==null){
+            if(h.Note!="") panel.Children.Add(Label(h.Note));
+            if(s.Picture==null && s.Handoff?.Phase=="")
+                panel.Children.Add(ActionButton("使用 Windows 双屏",()=>link.Run(new("displayStart","dual",s.Online))));
+        } else if(h.Phase=="idle") return panel;
+        else if(h.Phase=="offer"){
+            panel.Children.Add(Label(s.DeviceTitle()+" 请求"+mode+"。请确认同一台 HKC 的 DP 连接本机，HDMI 连接 Mac，可用实体按键回切。"));
+            panel.Children.Add(Label(h.Mode=="wide" ? "临时扩展并共享右侧扩展屏画面，不授予键鼠控制。":"将按已验证布局启用横屏，Mac 将切换到 DP。"));
+            panel.Children.Add(Row(ActionButton("允许并记住此模式",()=>Send("displayAccept"),true),
+                ActionButton("拒绝布局调整",()=>Send("displayStop"))));
+        } else {
+            panel.Children.Add(Label(mode+" · "+(h.Phase=="active" ? "已启用":h.Phase=="ask" ? "等待 Mac 确认":"正在核对布局")));
+            panel.Children.Add(ActionButton(h.Phase=="active" ? "恢复原布局":"取消布局调整",()=>Send("displayStop")));
+        }
+        return panel;
+    }
+
     Expander DisplayPanel(Snapshot s)
     {
         var h=s.Handoff!;
         var stack=new StackPanel();
         void Send(string action,string value) => link.Run(new(action,value,s.Online));
         string Name(string port) => port=="" ? "未绑定" : port;
-        stack.Children.Add(Label($"本机 {Name(h.Local)}   ·   对方 {Name(h.Remote)}"));
+        stack.Children.Add(Label($"本机 {Name(h.Local)}   ·   {s.DeviceTitle()} {Name(h.Remote)}"));
         stack.Children.Add(Label(h.Note));
         if (h.Phase=="")
         {
@@ -37,7 +62,7 @@ sealed partial class Dashboard
         }
         else
         {
-            if(h.Phase=="offer") stack.Children.Add(ActionButton("已确认同一屏幕，可回切",()=>Send("allowDisplay",h.Token),true));
+            if(h.Phase=="offer") stack.Children.Add(ActionButton("可回切，允许并记住",()=>Send("allowDisplay",h.Token),true));
             if(h.Phase=="switch") stack.Children.Add(ActionButton("已看到本机画面",()=>Send("seenDisplay",h.Token),true));
             stack.Children.Add(ActionButton("取消交接",()=>Send("cancelDisplay",h.Token)));
         }

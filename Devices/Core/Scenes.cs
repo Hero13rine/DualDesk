@@ -13,7 +13,7 @@ public sealed partial class Link
     sealed record Plan(string[] Sync,bool Forward,bool Reverse,string Summary,bool KeysChanged);
     static bool Mode(string? value) => value is "保持" or "推荐" or "发送" or "接收" or "双向" or "关闭";
     static bool ValidScene(Scene s) => s.Name is { Length:>0 and <=32 } && !s.Name.Any(char.IsControl)
-        && s.Name.Trim()==s.Name && s.Main is "未指定" or "本机" or "对方" &&
+        && s.Name.Trim()==s.Name && s.Main is "未指定" or "本机" or "另一台电脑" &&
         new[]{s.Keys,s.Text,s.Images,s.Audio,s.Files,s.Windows}.All(Mode);
 
     static string Resolve(Scene s,string mode,string feature)
@@ -27,7 +27,7 @@ public sealed partial class Link
     Plan Preview(Scene s)
     {
         var p=Current;
-        var lines=new List<string>{$"{s.Name} → {(p.Alias=="" ? p.Name : p.Alias)} · 主力机 {s.Main}"};
+        var lines=new List<string>{$"{s.Name} → {(p.Alias=="" ? p.Name : p.Alias)} · 主力机 {(s.Main=="另一台电脑" ? View().DeviceTitle():s.Main)}"};
         var sync=new HashSet<string>(p.Sync ?? []);
         string[] grants=p.Grants ?? [];
         foreach(var (kind,mode) in new[]{("文本",s.Text),("图片",s.Images)})
@@ -44,7 +44,7 @@ public sealed partial class Link
                 }
                 if(enable) sync.Add(direction); else sync.Remove(direction);
                 lines.Add(direction+" · "+(enable==wanted.ContainsKey(direction) ? (enable?"保持开启":"保持关闭") :
-                    enable?"申请开启，需对端允许":"停止"));
+                    enable?"申请开启，需另一台电脑允许":"停止"));
             }
         }
         bool forward=p.AutoInput,reverse=p.AutoReverse;
@@ -69,7 +69,7 @@ public sealed partial class Link
                     (role=="S1" ? forward : reverse) ? "发送" : "接收";
                 forward=f;
                 reverse=r;
-                lines.Add("跨屏键鼠 · "+before+" → "+keys+(keys=="关闭"?"":"，等待对端匹配"));
+                lines.Add("跨屏键鼠 · "+before+" → "+keys+(keys=="关闭"?"":"，等待另一台电脑匹配"));
             }
         }
         foreach(var (kind,mode) in new[]{("音频",s.Audio),("文件",s.Files),("应用窗口",s.Windows)})

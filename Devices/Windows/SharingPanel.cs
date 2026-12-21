@@ -67,13 +67,13 @@ sealed partial class Dashboard
         bool both=peer.AutoInput && peer.AutoReverse;
         if(s.CanShare)
         {
-            string note=s.Shared ? (s.Across ? "正在使用对方的键鼠" : s.OnMac ? "正在使用本机的键鼠 · Esc 停止" :
-                "已就绪 · 任一边都能主动跨屏") : both ? "等待另一台电脑开启共享" : "两台电脑都能使用自己的键鼠控制对方";
+            string note=s.Shared ? (s.Across ? "正在使用 "+s.DeviceTitle()+" 的键鼠" : s.OnMac ? "正在使用本机的键鼠 · Esc 停止" :
+                "已就绪 · 任一边都能主动跨屏") : both ? "等待另一台电脑开启共享" : "两台电脑都能用自己的键鼠跨屏操作";
             rows.Children.Add(Feature("\uE765","键鼠共享",note,both,
                 both || s.Board!=null && (!s.InputWanted || s.Edge!="") && (s.ReverseRequest=="" || s.MacEdge),
                 on=>link.Run(new(on?"shareKeys":"stopKeys","",id))));
             if(!both && (mac || win))
-                rows.Children.Add(Row(Label("单向共享 · 使用"+(mac?"对方":"本机")+"键鼠",12),
+                rows.Children.Add(Row(Label("单向共享 · 使用"+(mac?s.DeviceTitle()+" 的":"本机")+"键鼠",12),
                     ActionButton("关闭单向共享",()=>link.Run(new("stopKeys","",id)))));
         }
         else if(s.InputAvailable)
@@ -86,7 +86,7 @@ sealed partial class Dashboard
         {
             bool on=s.Wanted.Any(d=>d.EndsWith(kind));
             var active=s.Sharing.Keys.Where(d=>d.EndsWith(kind)).ToArray();
-            string detail=active.Length==2 ? "双向同步中" : active.FirstOrDefault() ?? (on ? "等待对端开启" : "同步新复制的"+kind);
+            string detail=active.Length==2 ? "双向同步中" : active.FirstOrDefault() ?? (on ? "等待另一台电脑开启" : "同步新复制的"+kind);
             clips.Children.Add(Feature(kind=="文本"?"\uE77F":"\uEB9F",kind+"剪贴板",detail,on,true,
                 enable=>link.Run(new("clipKind",kind,id,enable?[1]:[0]))));
         }

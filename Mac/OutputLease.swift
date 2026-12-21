@@ -10,7 +10,7 @@ final class OutputLease: @unchecked Sendable {
   private var saved: UInt32?
   var parked: UInt32? { lock.withLock { child?.isRunning == true ? saved : nil } }
 
-  func pause(_ id: UInt32, internalID: UInt32) -> Bool {
+  func pause(_ id: UInt32, internalID: UInt32, rebuild: Bool = false) -> Bool {
     guard isHKC(id), CGDisplayIsBuiltin(internalID) != 0, CGDisplayIsActive(internalID) != 0 else {
       return false
     }
@@ -18,7 +18,7 @@ final class OutputLease: @unchecked Sendable {
     let input = Pipe()
     p.standardInput = input
     p.executableURL = Bundle.main.executableURL
-    p.arguments = ["--park", String(id), String(internalID)]
+    p.arguments = [rebuild ? "--rebuild" : "--park", String(id), String(internalID)]
     do { try p.run() } catch { return false }
     lock.withLock {
       child = p
@@ -55,6 +55,15 @@ final class OutputLease: @unchecked Sendable {
     return isHKC(id) ? id : nil
   }
 
+  // Keep the release condition independent from the caller and testable with a pipe.
+  static func waitForRelease(_ fd:Int32, timeout:Double?, interval:Int32=1000, safe:()->Bool) {
+    var watch = pollfd(fd:fd, events:Int16(POLLIN), revents:0)
+    let deadline = ProcessInfo.processInfo.systemUptime + (timeout ?? .infinity)
+    while poll(&watch,1,interval)==0 {
+      if ProcessInfo.processInfo.systemUptime >= deadline || !safe() { return }
+    }
+  }
+
   static func helper() -> Never {
     typealias SetEnabled = @convention(c) (CGDisplayConfigRef, CGDirectDisplayID, Bool) -> Int32
     let args = CommandLine.arguments
@@ -72,12 +81,33 @@ final class OutputLease: @unchecked Sendable {
       }
       return CGCompleteDisplayConfiguration(ref, []) == .success
     }
+    #if DEVICES
+    let rebuild = args[1] == "--rebuild"
+    if rebuild && !DisplayRecovery.independent(id,lid) { exit(2) }
+    #else
+    let rebuild = false
+    #endif
     guard change(false) else { exit(3) }
-    var watch = pollfd(fd: STDIN_FILENO, events: Int16(POLLIN), revents: 0)
-    while poll(&watch, 1, 1000) == 0 {
-      if CGDisplayIsActive(lid) == 0 || CGDisplayIsActive(id) != 0 { break }
+    waitForRelease(STDIN_FILENO, timeout:rebuild ? 3:nil) {
+      CGDisplayIsActive(lid) != 0 && CGDisplayIsActive(id) == 0
     }
     if CGDisplayIsActive(id) == 0 { _ = change(true) }
+    #if DEVICES
+    if rebuild {
+      // This helper only cycles the local output. Never write a monitor input.
+      for attempt in 0..<20 {
+        if isHKC(id) { exit(0) }
+        if attempt == 8 && CGDisplayIsActive(id) == 0 { _ = change(true) }
+        Thread.sleep(forTimeInterval:0.15)
+      }
+      exit(4)
+    }
+    // Parent exit or lid closure must not leave the monitor on the other input.
+    for _ in 0..<45 {
+      if isHKC(id) { _ = DeskSwitch.select(id, DeskProfile.macInput); break }
+      Thread.sleep(forTimeInterval:0.15)
+    }
+    #endif
     exit(0)
   }
 }

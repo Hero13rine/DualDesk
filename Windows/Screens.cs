@@ -1,3 +1,11 @@
+#if DEVICES
+using System;
+using System.Linq;
+using System.IO;
+using System.Threading;
+using System.Drawing;
+namespace Devices.FixedDisplay;
+#endif
 using System.Runtime.InteropServices;
 
 static class Screens {
@@ -47,7 +55,11 @@ static class Screens {
                 string model=monitor.Id.Split('\\').ElementAtOrDefault(1)?.ToUpperInvariant() ?? "";
                 var display=new Display(adapter.Name,new System.Drawing.Rectangle(BitConverter.ToInt32(mode,76),
                     BitConverter.ToInt32(mode,80),w,h),mode);
+                #if DEVICES
+                if(model!="" && model!=Device.Shared && (adapter.Flags&4)!=0 && display.Bounds.Location==Point.Empty) { dell++; primary=display; }
+                #else
                 if(model==Device.Primary && (adapter.Flags&4)!=0 && w<h) { dell++; primary=display; }
+                #endif
                 else if(model==Device.Shared && (adapter.Flags&4)==0 && w>h) { hkc++; secondary=display; }
                 else return "Blocked";
             }

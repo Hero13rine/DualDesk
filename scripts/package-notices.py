@@ -57,6 +57,8 @@ def check(directory, archive):
             expected[path.relative_to(directory).as_posix()] = path
     if not (directory / "Notices").exists():  # The 1.0 Mac app bundles its notice internally.
         expected["DualDesk.app/Contents/Resources/m1ddc-LICENSE"] = Path("ThirdParty/m1ddc/LICENSE")
+    if (directory / "DualDeskDevices.app").exists():
+        expected["DualDeskDevices.app/Contents/Resources/m1ddc-LICENSE"] = Path("ThirdParty/m1ddc/LICENSE")
     with ZipFile(archive) as bundle:
         for name, source in expected.items():
             if name not in bundle.namelist() or bundle.read(name) != source.read_bytes():

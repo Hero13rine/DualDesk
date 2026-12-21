@@ -59,12 +59,15 @@
             }
           }
         }
-        panel.setContentSize(NSSize(width: 700, height: 410))
+        // The mock frame is the generated menu. Its aspect ratio changes with
+        // menu content. Reserve enough height for the same 250-point hit target.
+        let height=max(410,ceil(270 * image.size.height / image.size.width) + 140)
+        panel.setContentSize(NSSize(width: 700, height: height))
         try? await Task.sleep(for: .milliseconds(350))
         guard surface.bounds.width > 250, surface.bounds.height > 200,
           abs(surface.bounds.width / surface.bounds.height - image.size.width / image.size.height)
             < 0.01
-        else { exit(11) }
+        else { print("resize failed",surface.bounds,image.size);exit(11) }
         print("resized", surface.bounds)
         player.toggleZoom()
         guard player.image?.size.width == image.size.width / 2,

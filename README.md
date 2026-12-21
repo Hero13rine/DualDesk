@@ -52,7 +52,7 @@ Need hardware input switching? [Stable 1.0.0](https://github.com/Hero13rine/Dual
 
 - **One active pair.** Either computer can connect. Both sides must agree to each feature. After a reconnect, cross the edge again to resume control.
 - **Two ways to align screens.** Match the full edges of different-sized screens, or choose a custom offset. DualDesk remembers each layout without changing your system display settings.
-- **Local transfer.** Share newly copied text up to 256 KiB or PNG images up to 4 MiB. View a Windows screen on Mac or send one file up to 64 MiB with confirmation. Moving an application window between computers remains unsupported.
+- **Local transfer.** Share newly copied text up to 256 KiB or PNG images up to 4 MiB. View a Windows screen on Mac or send one file up to 64 MiB with confirmation in the published preview. Moving an application window between computers remains unsupported.
 
 ## Get involved
 
@@ -76,5 +76,11 @@ DUALDESK_LOCAL_ONLY=1 ./build-devices.sh
 [Setup and stop controls](docs/guides/preview.txt) · [Release history](CHANGELOG.md) · [Versioning](docs/releases.md)
 
 **Further reading in Chinese** · [User guide](docs/guides/devices.md) · [Implementation and tests](Devices/README.md) · [Architecture](docs/02_系统架构设计文档_SAD.md) · [Roadmap](docs/01_产品需求文档_PRD.md#交付顺序)
+
+**2.3.0-alpha.20 · Build 27 (unreleased)** brings back the native Mac panel and adds a matching Windows tray panel (right-click). Both ends can pause picture-in-picture control while keeping edge crossing enabled. When Mac detects Deskflow, DualDesk releases keyboard and mouse control and keeps the picture view-only. On exit, DualDesk rechecks the running apps and renegotiates previously enabled input. Identify screens, switch compatible displays or restore the Mac desktop. On Mac, choose a Windows screen or open a temporary extension. The Windows adapter checks both screen identities and the saved arrangement before handoff. The return hint on Mac hides after six seconds. Press ⌃⌥⌘1 to return or ⌃⌥⌘0 to bring back the hint. Normal HDMI returns are silent. If the screen is black after returning, press ⌃⌥⌘0 to open recovery on the built-in display. Cycling the HDMI output takes a separate click and is limited to the supported setup. [Menu guide](docs/guides/devices.md#屏幕快捷菜单).
+
+**Build 18** labels screens by device name and number. Permission for a screen, display mode or receiving folder persists for the paired device until revoked or unpaired. Stopping a session keeps its permission.
+
+**Build 17** lets you click directly in the picture when keyboard and mouse sharing is ready. Move out or press Esc to return to edge crossing. Build 16 integrates the optional 1.0 display profile into Devices. Approve each layout mode on first use. See the [setup and recovery guide](docs/guides/devices.md#21-适配接线的软件交接与临时扩展).
 
 **2.3.0-alpha.7 · Build 14** adds experimental Windows-to-Windows and Mac-to-Mac sharing for keyboard and mouse, clipboard and single files. [Loopback tests](docs/validation-3.md#同系统双机试验) passed for both combinations. Physical pairs remain unverified. Picture-in-picture and window control pads require a Mac and a Windows PC. [Previous preview](https://github.com/Hero13rine/DualDesk/releases/tag/v2.3.0-alpha.6)

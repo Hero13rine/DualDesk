@@ -13,15 +13,36 @@ public sealed partial class Link
     bool PadBlocked => Mutual || remoteOffering;
     string nonce="", sharedToken="", owner="";
     long sharedPulse, sharedContact;
+    // Scoped entry is negotiated separately. It grants no extra input rights
+    // and ends with the same ordered leave as ordinary edge crossing.
+    bool sharedPicture;
+    long picturePulse;
+    void PictureInput(Command cmd)
+    {
+        if(!PictureAllowed || role!="S1" || samePlatform || sharedToken=="" || !Offering ||
+           picture is not {Live:true} p || cmd.Id!=sharedToken+p.Token) return;
+        if(cmd.Value=="enter,0,0"){
+            if(sharedPicture || owner=="R1") return;
+            if(outgoing.Count>=128) { ResetShared(); Publish(); return; }
+            outgoing.Add(new("pip:"+p.Token,0));
+            sharedPicture=true;
+            picturePulse=Now;
+            return;
+        } else if(!sharedPicture) return;
+        if(cmd.Value=="pulse"){ picturePulse=Now; return; }
+        if(cmd.Value=="leave,0,0") sharedPicture=false;
+        SharedCommand(new("input",cmd.Value,sharedToken));
+    }
     readonly List<Stroke> outgoing=new();
     bool Mutual => canShare && online!="" && Current.AutoInput && Current.AutoReverse;
-    bool Offering => Mutual && desk!=null && !releasePending && suspended.Count==0 &&
+    bool Offering => !externalInput && recovery=="" && Mutual && desk!=null && !releasePending && suspended.Count==0 &&
         intent=="" && request=="" && reverseRequest=="" &&
         Current.Grants?.Contains(SendInput)==true && Current.Grants.Contains(ReceiveInput);
     void ResetShared()
     {
         nonce="";
         if(sharedToken=="") return;
+        sharedPicture=receivingPicture=false;
         sharedToken=owner="";
         outgoing.Clear();
         releasePending=sink?.Release()==false;
@@ -58,6 +79,10 @@ public sealed partial class Link
     {
         foreach(var s in events)
         {
+            if(IsPictureStart(s) && activeSource=="" && source=="S1" && !samePlatform){
+                activeSource=source;
+                continue;
+            }
             if(!s.Valid) return false;
             if(s.Kind=="enter" && activeSource=="") activeSource=source;
             else if(s.Kind=="leave" && activeSource==source) activeSource="";
@@ -74,7 +99,7 @@ public sealed partial class Link
             if(intent!="" || request!="" || reverseRequest!="") { EndInput(); StopReverse(); Publish(); }
             if(!local.B || !remote.B)
             {
-                if(sharedToken!="") { NoteStop("对端暂停了键鼠共享"); ResetShared(); Publish(); }
+                if(sharedToken!="") { NoteStop("另一台电脑暂停了键鼠共享"); ResetShared(); Publish(); }
                 return;
             }
             if(!Offering) { ResetShared(); Publish(); }
@@ -124,8 +149,13 @@ public sealed partial class Link
             if(role=="S1") ReverseReceived?.Invoke(new(key,other.Events));
             else foreach(var s in other.Events)
             {
-                if(s.Kind is "enter" or "leave" ? sink!.Release() : sink!.Apply(s)) continue;
-                NoteStop("系统无法执行键鼠输入"); ResetShared(); Publish(); break;
+                if(s.Kind is "enter" or "leave") receivingPicture=false;
+                bool focusLost=false;
+                if(IsPictureStart(s) ? StartPictureInput(s) :
+                   s.Kind is "enter" or "leave" ? sink!.Release() : Inject(s,out focusLost)) continue;
+                if(!focusLost)
+                    NoteStop("系统无法执行键鼠输入");
+                ResetShared(); Publish(); break;
             }
         }
     }

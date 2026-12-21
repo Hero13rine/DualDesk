@@ -55,6 +55,42 @@ public sealed partial class Link
             { fileMessage="请清理接收目录中的 .dualdesk-*.part 临时文件"; }
         }
     }
+    static bool UsableFolder(string folder)
+    {
+        if(!Path.IsPathFullyQualified(folder) || folder.StartsWith(@"\\") || !Directory.Exists(folder)) return false;
+        for(var d=new DirectoryInfo(folder);d!=null;d=d.Parent)
+        {
+            // Standard macOS aliases are system managed and precede the per-user temp folder.
+            if(OperatingSystem.IsMacOS() && (d.FullName=="/var" && d.LinkTarget=="private/var" ||
+                d.FullName=="/tmp" && d.LinkTarget=="private/tmp")) continue;
+            if((d.Attributes & FileAttributes.ReparsePoint)!=0 || d.Name.StartsWith('.') ||
+                d.Name.Equals("Startup",StringComparison.OrdinalIgnoreCase) ||
+                d.Name.Equals("LaunchAgents",StringComparison.OrdinalIgnoreCase) ||
+                d.Name.Equals("LaunchDaemons",StringComparison.OrdinalIgnoreCase)) return false;
+        }
+        return true;
+    }
+
+    void ReceiveKnownFile(FileHeader offer)
+    {
+        if(Current.Grants?.Contains("接收文件")!=true || Current.ReceiveFolder is not {} folder) return;
+        try
+        {
+            if(!UsableFolder(folder)) { fileMessage="接收目录不可用，请重新选择"; return; }
+            for(int i=0;i<1000;i++)
+            {
+                string name=i==0 ? offer.Name : Path.GetFileNameWithoutExtension(offer.Name)+$" ({i})"+Path.GetExtension(offer.Name);
+                if(!PlainName(name)) break;
+                string path=Path.Combine(folder,name);
+                if(File.Exists(path) || Directory.Exists(path)) continue;
+                FileCommand(new("acceptFile",offer.Token,online,Encoding.UTF8.GetBytes(path)));
+                return;
+            }
+            fileMessage="请另选文件名";
+        }
+        catch(Exception e) when(e is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException)
+        { fileMessage="接收目录不可用，请重新选择"; }
+    }
     void FileCommand(Command cmd)
     {
         if(!canFiles || online=="" || cmd.Id!=online) return;
@@ -66,7 +102,7 @@ public sealed partial class Link
                 var info=new FileInfo(cmd.Value);
                 if(!info.Exists || info.LinkTarget!=null || info.Length>MaxFile)
                 { fileMessage="仅支持不超过 64 MiB 的普通文件"; return; }
-                Grant(Current,["发送文件"]);
+                if(!Current.SendFilesTrusted) Remember(Current with {SendFilesTrusted=true},"发送文件");
                 job=new(new(Guid.NewGuid().ToString("N"),info.Name,info.Length,0,"offer"))
                     { Path=info.FullName,Stamp=info.LastWriteTimeUtc.Ticks };
                 fileMessage="";
@@ -80,9 +116,17 @@ public sealed partial class Link
                 { fileMessage="文件名不可用或已存在，请另选名称"; return; }
                 var full=Path.GetFullPath(path);
                 var temp=Path.Combine(Path.GetDirectoryName(full)!,".dualdesk-"+Guid.NewGuid().ToString("N")+".part");
-                Grant(Current,["接收文件"]);
+                var folder=Path.GetDirectoryName(full)!;
+                if(!UsableFolder(folder)) { fileMessage="请使用普通本地文件夹，避开链接和启动目录"; return; }
                 job.Stream=new FileStream(temp,FileMode.CreateNew,FileAccess.Write,FileShare.None);
                 job.Temp=temp;
+                try {
+                    if(Current.ReceiveFolder!=folder || Current.Grants?.Contains("接收文件")!=true)
+                        Remember(Current with {ReceiveFolder=folder},"接收文件");
+                } catch {
+                    FinishFile("无法保存接收目录");
+                    throw;
+                }
                 job.Path=full;
                 job.View=job.View with {Phase="receive"};
                 job.Contact=Now;
@@ -129,6 +173,7 @@ public sealed partial class Link
             {
                 job=new(new(other.Token,other.Name,other.Length,0,"wait"));
                 fileMessage="";
+                ReceiveKnownFile(other);
                 Publish();
             }
             return;
@@ -150,7 +195,7 @@ public sealed partial class Link
                 if(other.Phase=="cancel" || other.Phase=="done")
                 {
                     bool ok=other.Phase=="done" && sending && local.Offset==local.Length && job.Digest!="";
-                    FinishFile(ok?"对端已校验并保存文件":"对端已取消或无法完成传输");
+                    FinishFile(ok?"另一台电脑已校验并保存文件":"另一台电脑已取消或无法完成传输");
                     Publish();
                     return;
                 }
@@ -173,9 +218,10 @@ public sealed partial class Link
                         if(digest!=other.Digest || job.Stream!.Length!=local.Length) throw new IOException();
                         job.Stream.Flush(true);
                         job.Stream.Dispose();
+                        if(!UsableFolder(Path.GetDirectoryName(job.Path)!)) throw new IOException();
                         File.Move(job.Temp,job.Path,false);
                         job.Temp="";
-                        FinishFile("文件已校验并保存","done");
+                        FinishFile("文件已校验并保存 · "+Path.GetFileName(job.Path),"done");
                         Publish();
                     }
                     if(exchange && local.Offset<local.Length)

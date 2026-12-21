@@ -144,14 +144,14 @@ struct PairConfirmation: View {
             Text(d.Pending).font(.headline)
             Text(d.Code).font(.system(size:32, weight:.medium, design:.monospaced)).tracking(4)
             if !placement.isEmpty {
-                DeviceLayout(local:d.Name,remote:String(d.Pending.split(separator:"·").first ?? "对端"),
+                DeviceLayout(local:d.Name,remote:String(d.Pending.split(separator:"·").first ?? "另一台电脑"),
                              placement:placement,locked:d.Confirmed) { side,_ in draft.side = side.rawValue }
             }
             if d.Confirmed {
-                Text("已确认，等待对方确认").foregroundStyle(.secondary)
+                Text("已确认，等待另一台电脑确认").foregroundStyle(.secondary)
             } else {
                 Toggle("键鼠共享",isOn:Binding(get:{model.keyboard=="trustBoth"},set:{model.keyboard=$0 ? "trustBoth":"yes"}))
-                Text("两台电脑都能跨屏控制对方，选择会保存在本机。").font(.caption).foregroundStyle(.secondary)
+                Text("两台电脑都能发起跨屏控制，选择会保存在本机。").font(.caption).foregroundStyle(.secondary)
                 Toggle("持续双向同步新复制的文本",isOn:$model.text)
                 Button("两端一致，确认配对") { confirm(placement,model.keyboard,model.text) }
                     .buttonStyle(.borderedProminent).controlSize(.large)

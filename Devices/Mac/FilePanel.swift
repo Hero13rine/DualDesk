@@ -32,31 +32,31 @@ struct FilePanel:View {
         }
         drop.notice=""
         let prompt=NSAlert()
-        prompt.messageText="发送副本给 "+peer.title+"？"
-        prompt.informativeText=file.path
+        prompt.messageText="发送副本到 "+d.deviceTitle+"？"
+        prompt.informativeText=file.path+"\n以后拖入即发送，可在设备权限中撤销。"
         prompt.addButton(withTitle:"取消")
-        prompt.addButton(withTitle:"确认发送")
-        guard prompt.runModal() == .alertSecondButtonReturn,store.data?.Online==peer.Id,
+        prompt.addButton(withTitle:"发送并记住")
+        guard peer.SendFilesTrusted==true || prompt.runModal() == .alertSecondButtonReturn,store.data?.Online==peer.Id,
               store.data?.TransferFile==nil else { return false }
         store.send("offerFile",file.path,peer.Id)
         return true
     }
     private func choose() {
         let dialog=NSOpenPanel()
-        dialog.title="选择发送给 "+peer.title+" 的文件"
-        dialog.prompt="确认发送"
+        dialog.title="选择发送给 "+d.deviceTitle+" 的文件"
+        dialog.prompt=peer.SendFilesTrusted==true ? "发送":"发送并记住"
         dialog.allowsMultipleSelection=false
         dialog.canChooseDirectories=false
         dialog.resolvesAliases=false
-        dialog.message="仅复制一个普通文件（最多 64 MiB）。对方确认后开始传输。"
+        dialog.message="仅复制一个普通文件（最多 64 MiB）。首次接收时需选择保存目录。"
         guard dialog.runModal() == .OK, let url=dialog.url, store.data?.Online==peer.Id else { return }
         store.send("offerFile",url.path,peer.Id)
     }
     private func save(_ file:FileStatus) {
         let dialog=NSSavePanel()
-        dialog.title="接收来自 "+peer.title+" 的文件"
+        dialog.title="接收来自 "+d.deviceTitle+" 的文件"
         dialog.nameFieldStringValue=file.Name
-        dialog.message="请选择新文件名，不覆盖已有文件。仅接收可信文件。"
+        dialog.message="以后来自此设备的文件自动保存到这个文件夹。同名另存，可在设备权限中撤销。"
         guard dialog.runModal() == .OK, let url=dialog.url else { return }
         store.send("acceptFile",file.Token,peer.Id,Data(url.path.utf8))
     }
@@ -66,7 +66,7 @@ struct FilePanel:View {
                 Label("文件传输",systemImage:"doc.on.doc").font(.headline)
                 Spacer()
                 if let f=d.TransferFile {
-                    if f.Phase=="wait" { Button("选择保存位置") { save(f) }.buttonStyle(.borderedProminent) }
+                    if f.Phase=="wait" { Button("选择位置并记住") { save(f) }.buttonStyle(.borderedProminent) }
                     Button(f.Phase=="wait" ? "拒绝":"取消") { store.send("cancelFile",f.Token,peer.Id) }
                 } else {
                     Button("选择文件发送…") { choose() }
@@ -83,7 +83,7 @@ struct FilePanel:View {
                 if !drop.notice.isEmpty { Text(drop.notice).foregroundStyle(.orange) }
             }
             if let f=d.TransferFile {
-                let state=f.Phase=="wait" ? "收到请求" : f.Phase=="offer" ? "等待对方接收" : f.Phase=="send" ? "发送中":"接收中"
+                let state=f.Phase=="wait" ? "收到请求" : f.Phase=="offer" ? "等待 \(d.deviceTitle) 接收" : f.Phase=="send" ? "发送中":"接收中"
                 Text("\(state) · \(f.Name) · \(f.Length) 字节").lineLimit(2).truncationMode(.middle)
                 if f.Phase=="send" || f.Phase=="receive" {
                     ProgressView(value:Double(f.Offset),total:Double(max(f.Length,1)))

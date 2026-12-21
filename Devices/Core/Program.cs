@@ -5,7 +5,7 @@ var temp = args is ["--trial"] ? Directory.CreateTempSubdirectory() : null;
 try
 {
     var dir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "DualDeskDevices");
-    using var link = temp == null ? new Link(dir, sender:true) :
+    using var link = temp == null ? new Link(dir, sender:true,initialSuspension:args.Where(a=>a is "lock" or "screens" or "session"),externalKeyboard:args.Contains("deskflow")) :
         new Link(temp.FullName, System.Net.IPAddress.Loopback, "Trial", port: 0, remotePort: 0);
     link.Frame += frame => Console.WriteLine(JsonSerializer.Serialize(frame));
     link.ReverseReceived += batch => Console.WriteLine(JsonSerializer.Serialize(batch));
