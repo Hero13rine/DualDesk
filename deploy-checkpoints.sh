@@ -3,7 +3,7 @@
 set -eu
 cd "${0:A:h}"
 source ./Devices/version.sh
-(( $# )) || { print -u2 'Usage: ./deploy-checkpoints.sh VERSION [...]'; exit 1; }
+(( $# )) || { print -u2 'Usage: ./deploy-checkpoints.sh Build-N|VERSION [...]'; exit 1; }
 for version in "$@"; do
     is_devices_checkpoint "$version" || { print -u2 "Invalid checkpoint: $version"; exit 1; }
     folder="$PWD/build/checkpoints/$version"

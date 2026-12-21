@@ -362,7 +362,7 @@ struct QuickPanel:View {
         Text(monitor.busy ? "读取硬件中…":[1:"HDMI · Mac",3:"DP · Windows"][monitor.sample.input ?? 0] ?? "当前输入源未知").font(.caption).foregroundStyle(.secondary)
     }
     @ViewBuilder var diagnostics:some View {
-        Text("本机 \(Bundle.main.object(forInfoDictionaryKey:"DualDeskVersion") as? String ?? "—")  ·  已连接 \(d?.PeerVersion?.isEmpty==false ? d!.PeerVersion!:"—")").font(.caption)
+        Text("本机 \(Bundle.main.object(forInfoDictionaryKey:"DualDeskDisplayVersion") as? String ?? "—")  ·  已连接 \(d?.PeerVersion?.isEmpty==false ? d!.PeerVersion!:"—")").font(.caption)
         if let d {
             Text(d.summary).font(.caption)
             HStack {

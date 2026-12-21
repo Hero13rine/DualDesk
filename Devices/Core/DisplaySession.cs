@@ -13,7 +13,8 @@ public sealed partial class Link
     ScreenInfo? remoteScreen;
     PendingSwitch? pendingSwitch;
     string stoppedPicture="",restoredLayout="";
-    static readonly string Product=typeof(Link).Assembly.GetCustomAttributes(typeof(System.Reflection.AssemblyInformationalVersionAttribute),false)
+    public static string Product => ProductVersion.Split("-dev.") is [_,var build] ? "开发版 · Build "+build : ProductVersion;
+    static readonly string ProductVersion=typeof(Link).Assembly.GetCustomAttributes(typeof(System.Reflection.AssemblyInformationalVersionAttribute),false)
         .OfType<System.Reflection.AssemblyInformationalVersionAttribute>().First().InformationalVersion.Split('+')[0];
     ScreenInfo LocalScreen()=>new(Product,viewOnly || externalInput,stoppedPicture,restoredLayout,true,true,role=="R1" && displayAdapter ? localPlan:null);
     DisplayPlan? localPlan;

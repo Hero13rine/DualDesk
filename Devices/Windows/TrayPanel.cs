@@ -1,6 +1,5 @@
 using System;
 using System.Linq;
-using System.Reflection;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Controls.Primitives;
@@ -91,6 +90,6 @@ sealed class TrayPanel : Window
         Pair(ActionButton("停止键鼠",()=>link.Run(new("endInput"))),ActionButton("停止剪贴板",()=>link.Run(new("pauseClipboard"))));
         Pair(ActionButton("停止并断开",()=>link.Run(new("stop"))),ActionButton("退出 DualDesk",()=>Application.Current.Shutdown()));
         body.Children.Add(ScreenService.Login());
-        Caption("DualDesk "+typeof(Program).Assembly.GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion.Split('+')[0]+(s.PeerVersion==""?"":"   ·   已连接 "+s.PeerVersion));
+        Caption("DualDesk "+Link.Product+(s.PeerVersion==""?"":"   ·   已连接 "+s.PeerVersion));
     }
 }

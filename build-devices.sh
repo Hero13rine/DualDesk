@@ -6,7 +6,7 @@ export PATH="$PWD/build/sdk:$PATH" DOTNET_CLI_TELEMETRY_OPTOUT=1
 export DOTNET_NOLOGO=1
 source ./Devices/version.sh
 load_devices_version
-print -r -- "DualDesk $version (build $buildNumber)"
+print -r -- "DualDesk $displayVersion ($version)"
 mkdir -p build
 stage=$(mktemp -d "$PWD/build/device-stage.XXXXXX")
 app="$stage/DualDeskDevices.app"
@@ -34,6 +34,7 @@ PLIST
 plist="$app/Contents/Info.plist"
 plutil -insert CFBundleShortVersionString -string "${version%%-*}" "$plist"
 plutil -insert CFBundleVersion -string "$buildNumber" "$plist"
+plutil -insert DualDeskDisplayVersion -string "$displayVersion" "$plist"
 plutil -insert DualDeskVersion -string "$version" "$plist"
 codesign --force -s "$signingIdentity" "$app"
 codesign --verify --strict --deep "$app"

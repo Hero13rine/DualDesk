@@ -2,6 +2,11 @@
 
 [English](README.md) · [简体中文](README.zh-CN.md) · [Versioning / 版本管理](docs/releases.md)
 
+## Unreleased · 未发布
+
+- Internal builds use a single increasing build number. Public downloads remain at 2.3.0-alpha.7.
+- 从 Build 28 起，内部交付仅递增构建号，正式发布单独管理。历史预览包继续保留。
+
 ## 2.3.0-alpha.20 · Unreleased / 未发布
 
 - Build 27 replaces the permanent Mac return bar with a small six-second hint. Return with ⌃⌥⌘1 or recall the hint with ⌃⌥⌘0. A normal HDMI check no longer asks for confirmation.
