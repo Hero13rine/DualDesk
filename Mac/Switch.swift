@@ -9,7 +9,7 @@ enum DeskSwitch {
       self.note = note
     }
   }
-  static func select(_ id: UInt32, _ desired: Int) -> Bool {
+  static func select(_ id: UInt32, _ desired: Int, allowed: () -> Bool = {true}) -> Bool {
     guard isHKC(id), transport() == DeskProfile.transportName,
       [DeskProfile.macInput, DeskProfile.windowsInput].contains(desired)
     else { return false }
@@ -18,13 +18,13 @@ enum DeskSwitch {
     var writes = 0
     var nextWrite = 0.0
     repeat {
-      guard isHKC(id), transport() == DeskProfile.transportName else { return false }
+      guard allowed(), isHKC(id), transport() == DeskProfile.transportName else { return false }
       let current = DDC.call(id, ["get", "input"])
       if current == String(desired) { return true }
       let now = ProcessInfo.processInfo.systemUptime
       if writes < 2, now >= nextWrite, now < deadline,
         current == String(DeskProfile.macInput) || current == String(DeskProfile.windowsInput),
-        DDC.call(id, ["max", "input"]) == String(DeskProfile.windowsInput)
+        DDC.call(id, ["max", "input"]) == String(DeskProfile.windowsInput), allowed()
       {
         _ = DDC.call(id, ["set", "input", String(desired)])
         writes += 1
@@ -34,6 +34,7 @@ enum DeskSwitch {
     } while ProcessInfo.processInfo.systemUptime < deadline
     return DDC.call(id, ["get", "input"]) == String(desired)
   }
+  #if !DEVICES
   static func perform(_ action: String, id: UInt32?, internalID: UInt32?) -> Result {
     if action == "Status" { return Result(Bridge.ask(action)) }
     if action == "Dell" {
@@ -73,4 +74,5 @@ enum DeskSwitch {
       return Result(state, "未确认 DP 输入，已尝试恢复 HDMI 和原布局")
     } catch { return Result("连接中断，请核实 Windows 布局", "未发送切源指令") }
   }
+  #endif
 }

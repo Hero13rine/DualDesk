@@ -139,6 +139,23 @@ Console.WriteLine("PASS rejected input, unmatched up, release retry and idempote
 var root = Directory.CreateTempSubdirectory();
 try
 {
+    using(var sleeping=new Link(Path.Combine(root.FullName,"asleep"),IPAddress.Loopback,"Sleeping",0,0,sender:true,
+        initialSuspension:["lock","screens"])){
+        var t=Guid.NewGuid().ToString("N");
+        sleeping.Run(new("resume","screens"));
+        sleeping.Run(new("beginRecovery",t));
+        sleeping.Run(new("add"));
+        if(sleeping.View() is not {Remaining:0,Recovery:""}) throw new Exception("locked start");
+        sleeping.Run(new("resume","lock"));
+        if(sleeping.View().Recovery!="") throw new Exception("replayed recovery");
+        sleeping.Run(new("beginRecovery",t));
+        if(sleeping.View().Recovery!=t) throw new Exception("offline recovery unavailable");
+        sleeping.Run(new("suspend","sleep"));
+        sleeping.Run(new("endRecovery",t));
+        sleeping.Run(new("resume","sleep"));
+        if(sleeping.View().Recovery!="") throw new Exception("recovery stuck after wake");
+        Console.WriteLine("PASS suspended launch, nested wake, offline recovery and completion during sleep");
+    }
     var ownMac=Path.Combine(root.FullName,"ownMac");
     var ownWin=Path.Combine(root.FullName,"ownWin");
     async Task Eventually(Func<bool> ok,string label)
@@ -151,9 +168,11 @@ try
     }
     {
         int opened=0,closed=0,frames=0;
+        bool pictureFocus=true;
+        var pipEvents=new System.Collections.Concurrent.ConcurrentQueue<Stroke>();
         using var mac=new Link(Path.Combine(root.FullName,"view"),IPAddress.Loopback,"Mac",49711,49712,sender:true);
         using var win=new Link(Path.Combine(root.FullName,"source"),IPAddress.Loopback,"PC",49712,49711,
-            receiver:new InputSink(_=>true){Desktop=()=>(1280,720)},capture:m=>{
+            receiver:new InputSink(s=>{pipEvents.Enqueue(s);return true;}){Focused=_=>pictureFocus,Desktop=()=>(1280,720)},capture:m=>{
                 Interlocked.Increment(ref opened);
                 return new TestScreen(()=>Interlocked.Increment(ref closed));
             });
@@ -177,13 +196,25 @@ try
         }
         mac.Run(new("watch","missing",wid));
         if(mac.View().Picture!=null) throw new Exception("unknown screen");
-        var firstPicture=await Ask();
-        win.Run(new("closePicture",firstPicture,mid));
+        Command Shortcut(Link node,string title) {
+            var s=node.View();
+            var item=s.ScreenMenu.Single(entry=>entry.Title.StartsWith(title,StringComparison.Ordinal));
+            if(item.Key=="") throw new Exception("inactive screen action "+title);
+            return new("screenShortcut",item.Key,s.Online);
+        }
+        var selectMonitor=Shortcut(mac,"查看 Windows 屏幕 1");
+        mac.Run(selectMonitor with { Id=mid });
+        if(mac.View().Picture!=null || win.View().ScreenMenu.Any(x=>x.Title.StartsWith("查看 Windows")))
+            throw new Exception("wrong menu direction or identity");
+        mac.Run(selectMonitor);
+        await Eventually(()=>win.View().Picture!=null,"screen selection from Mac menu");
+        var previousApproval=Shortcut(win,"允许共享并记住");
+        win.Run(Shortcut(win,"拒绝共享"));
         await Eventually(()=>mac.View().Picture==null && opened==0,"reject without capture");
         var second=await Ask();
-        win.Run(new("showScreen",firstPicture,mid));
+        win.Run(previousApproval);
         if(win.View().Picture.Live) throw new Exception("stale approval");
-        win.Run(new("showScreen",second,mid));
+        win.Run(Shortcut(win,"允许共享并记住"));
         await Eventually(()=>frames==1 && !mac.View().InputWanted && !win.View().InputWanted,"read-only frame");
         await Task.Delay(400);
         if(frames!=1) throw new Exception("unbounded display queue");
@@ -193,14 +224,15 @@ try
         await Eventually(()=>win.View().InputRequest!="","separate picture input request");
         win.Run(new("acceptInput",win.View().InputRequest,mid));
         await Eventually(()=>mac.View().InputSession!="","picture control");
-        mac.Run(new("closePicture",second,wid));
+        mac.Run(Shortcut(mac,"停止画中画"));
         await Eventually(()=>closed==1 && !mac.View().InputWanted && !win.View().InputWanted,"close releases control and camera");
         var third=await Ask();
-        win.Run(new("showScreen",third,mid));
+        if(!win.View().Picture.Live) throw new Exception("same screen prompted again");
         await Eventually(()=>frames==3,"new stream");
         win.Run(new("deny","发送屏幕画面",mid));
         await Eventually(()=>mac.View().Picture==null && closed==2,"revoke screen grant");
         var fourth=await Ask();
+        if(win.View().Picture.Live) throw new Exception("screen grant survived revocation");
         win.Run(new("showScreen",fourth,mid));
         await Eventually(()=>frames==4,"screen restored");
         win.Run(new("screens","[]"));
@@ -208,20 +240,187 @@ try
         win.Run(new("screens",JsonSerializer.Serialize(new[]{rect})));
         await Eventually(()=>mac.View().Board!=null,"topology restored");
         var fifth=await Ask();
-        win.Run(new("showScreen",fifth,mid));
-        await Eventually(()=>frames==5,"new approval");
+        if(!win.View().Picture.Live) throw new Exception("remembered screen missing");
+        await Eventually(()=>frames==5,"remembered screen after topology return");
         mac.Run(new("stop"));
         await Eventually(()=>closed==4 && win.View().Picture==null,"disconnect releases screen");
         mac.Run(new("connect","",wid));
         await Eventually(()=>mac.View().CanPicture && mac.View().Picture==null && win.View().Picture==null,"reconnect without capture");
         await Eventually(()=>mac.View().Handoff!=null && win.View().Handoff!=null,"manual handoff negotiated");
+        mac.Run(new("displayAdapter","available"));
+        mac.Run(new("displayStart","dual",wid));
+        if(mac.View().Hardware!=null) throw new Exception("unsupported hardware");
+        win.Run(new("displayAdapter","available"));
+        await Eventually(()=>mac.View().Hardware?.Phase=="idle" && win.View().Hardware?.Phase=="idle","display profile requires two adapters");
+        var recovery=Guid.NewGuid().ToString("N");
+        var staleRecovery=Guid.NewGuid().ToString("N");
+        win.Run(new("beginRecovery",recovery));
+        mac.Run(new("beginRecovery","invalid"));
+        if(win.View().Recovery!="" || mac.View().Recovery!="") throw new Exception("invalid recovery");
+        mac.Run(new("beginRecovery",recovery));
+        await Eventually(()=>mac.View().Recovery==recovery && win.View().Hardware==null,"local recovery withdraws adapter");
+        mac.Run(new("beginRecovery",staleRecovery));
+        mac.Run(new("endRecovery",staleRecovery));
+        mac.Run(new("watch",rect.Key,wid));
+        mac.Run(new("displayStart","dual",wid));
+        win.Run(new("displayStart","dual",mid));
+        await Eventually(()=>mac.View() is {Hardware:null,Picture:null,ScreenMenu.Length:0} s &&
+            s.Recovery==recovery && win.View().Hardware==null,"recovery rejects competing operations and stale completion");
+        mac.Run(new("endRecovery",recovery));
+        await Eventually(()=>mac.View().Hardware?.Phase=="idle" && win.View().Hardware?.Phase=="idle","recovery restores availability");
+        var beforeSleep=Shortcut(mac,"使用 Windows 双屏");
+        mac.Run(new("suspend","lock"));
+        mac.Run(new("suspend","screens"));
+        mac.Run(new("displayAdapter","blocked"));
+        mac.Run(new("resume","screens"));
+        mac.Run(beforeSleep);
+        if(mac.View().Online!="" || mac.View().Hardware!=null) throw new Exception("premature wake");
+        mac.Run(new("resume","lock"));
+        await Eventually(()=>mac.View().CanPicture && mac.View().Board!=null && win.View().Hardware==null,"wake retains withdrawn adapter");
+        mac.Run(new("displayAdapter","available"));
+        await Eventually(()=>mac.View().Hardware?.Phase=="idle" && win.View().Hardware?.Phase=="idle","wake rechecks both screens, no switch replay");
+        mac.Run(beforeSleep);
+        if(mac.View().Hardware?.Phase!="idle") throw new Exception("stale wake shortcut");
+        var oldDual=Shortcut(mac,"使用 Windows 双屏");
+        mac.Run(oldDual);
+        await Eventually(()=>win.View().Hardware?.Phase=="offer","layout needs peer consent");
+        mac.Run(new("beginRecovery",recovery));
+        if(mac.View().Recovery!="") throw new Exception("recovery during handoff");
+        var rejectedDisplay=win.View().Hardware.Token;
+        win.Run(Shortcut(win,"拒绝布局调整"));
+        await Eventually(()=>mac.View().Hardware?.Phase=="idle","layout rejection");
+        if(mac.View().Handoff==null || win.View().Handoff==null) throw new Exception("controls lost after rejection");
+        mac.Run(Shortcut(mac,"临时扩展画中画"));
+        await Eventually(()=>win.View().Hardware?.Phase=="offer","wide after rejection without reconnect");
+        var wideToken=win.View().Hardware.Token;
+        win.Run(new("displayAccept",wideToken,mid));
+        await Eventually(()=>mac.View().Hardware?.Phase=="check","wide preflight");
+        mac.Run(new("displayChecked",wideToken,wid));
+        await Eventually(()=>win.View().Hardware?.Phase=="prepare","wide prepare");
+        win.Run(new("screens",JsonSerializer.Serialize(new[]{new MonitorRect("A",0,0,1080,1920),new MonitorRect("B",1080,0,2560,1440)})));
+        win.Run(new("displayReady",wideToken,mid));
+        await Eventually(()=>win.View().Picture is {Live:true,Screen.Key:"B"},"wide permission includes only the verified extension");
+        await Eventually(()=>win.View().Hardware?.Phase=="active","active wide tray");
+        if(mac.View().ScreenMenu.Any(x=>x.Title=="使用 Windows 双屏"))
+            throw new Exception("dual during temporary preview");
+        await Eventually(()=>mac.View().Picture?.Live==true,"wide is live");
+        mac.Run(new("beginRecovery",recovery));
+        if(mac.View().Recovery!="") throw new Exception("recovery during picture");
+        mac.Run(Shortcut(mac,"收回画中画并切到"));
+        await Eventually(()=>mac.View().Switching && win.View().Hardware?.Phase=="idle" && mac.View().Picture==null,"switch waits for native restore");
+        win.Run(new("screens",JsonSerializer.Serialize(new[]{new MonitorRect("A",0,0,1080,1920)})));
+        win.Run(new("layoutRestored",rejectedDisplay,mid));
+        await Task.Delay(240);
+        if(!mac.View().Switching || win.View().Hardware?.Phase!="idle") throw new Exception("stale restore");
+        win.Run(new("layoutRestored",wideToken,mid));
+        await Eventually(()=>win.View().Hardware?.Phase=="offer","matching restore requests dual once without inheriting consent");
+        win.Run(Shortcut(win,"拒绝布局调整"));
+        await Eventually(()=>mac.View().Hardware?.Phase=="idle","reject transition");
+        win.Run(new("screens",JsonSerializer.Serialize(new[]{rect})));
+        await Eventually(()=>mac.View().Board?.Target.Length==1,"wide restore");
+        mac.Run(new("displayStart","wide",wid));
+        await Eventually(()=>mac.View().Hardware?.Phase=="check","wide uses saved mode");
+        mac.Run(new("displayStop",mac.View().Hardware.Token,wid));
+        await Eventually(()=>win.View().Hardware?.Phase=="idle","wide check cancelled");
+        mac.Run(new("displayStart","dual",wid));
+        await Eventually(()=>win.View().Hardware?.Phase=="offer","wide cannot enable dual");
+        win.Run(new("displayStop",win.View().Hardware.Token,mid));
+        await Eventually(()=>mac.View().Hardware?.Phase=="idle","dual cancelled");
+        win.Run(Shortcut(win,"使用 Windows 双屏"));
+        await Eventually(()=>mac.View().Hardware?.Phase=="offer","Windows tray layout request");
+        var lease=mac.View().Hardware.Token;
+        mac.Run(new("displayAccept",rejectedDisplay,wid));
+        if(mac.View().Hardware.Phase!="offer") throw new Exception("stale display consent");
+        mac.Run(new("displayAccept",lease,wid));
+        mac.Run(new("displayChecked",lease,wid));
+        await Eventually(()=>win.View().Hardware?.Phase=="prepare","Mac preflight before layout");
+        win.Run(new("displayReady",lease,mid));
+        await Eventually(()=>mac.View().Hardware?.Phase=="switch","Windows ready before DDC");
+        mac.Run(new("displayActive",lease,wid));
+        await Eventually(()=>win.View().Hardware?.Phase=="active","dual lease established");
+        var oldRestore=Shortcut(win,"恢复 Mac 桌面");
+        if(Shortcut(mac,"恢复 Mac 桌面").Value=="") throw new Exception("missing restore");
+        mac.Run(new("stop"));
+        if(mac.View().ScreenMenu.Length!=0) throw new Exception("offline menu");
+        await Eventually(()=>win.View().Hardware==null,"disconnect clears display lease");
+        mac.Run(new("connect","",wid));
+        await Eventually(()=>mac.View().Hardware?.Phase=="idle" && win.View().Hardware?.Phase=="idle" && win.View().Handoff!=null,"reconnect never replays display");
+        mac.Run(oldDual);
+        win.Run(oldRestore);
+        if(mac.View().Hardware.Phase!="idle" || win.View().Hardware.Phase!="idle")
+            throw new Exception("replayed menu");
+        Console.WriteLine("PASS scoped menu actions, stale approval, rejection, wide stop, bidirectional dual and reconnect");
+        // Independent profile. No physical settings, port values or raw hardware IDs cross the link.
+        var main24=new MonitorRect("Main24",0,0,1200,1920);
+        var side24=new MonitorRect("Side24",-1920,90,1920,1080);
+        var plan24=new DisplayPlan(main24,side24);
+        if(!plan24.Valid() || !plan24.Matches([side24,main24],"dual") ||
+            !plan24.Matches([main24,side24 with {X=1200,Y=0}],"wide") ||
+            plan24.Matches([main24,side24 with {Key="Wrong"}],"dual") ||
+            plan24.Matches([main24,side24],"wide") ||
+            plan24.Matches([main24,side24,rect],"dual") ||
+            (plan24 with {Shared=side24 with {X=1201}}).Valid() ||
+            (plan24 with {Shared=side24 with {Y=1920}}).Valid() ||
+            (plan24 with {Shared=side24 with {Key=main24.Key}}).Valid() ||
+            (plan24 with {Shared=side24 with {H=1079}}).Valid() ||
+            (plan24 with {Shared=side24 with {W=int.MaxValue}}).Valid()) throw new Exception("display plan validation");
+        Console.WriteLine("PASS display plan left, right, vertical offset, ID mismatch, duplicate, extra and invalid geometry");
+        void Native24(DisplayPlan verified)=>win.Run(new("displayAdapter","available","",JsonSerializer.SerializeToUtf8Bytes(verified)));
+        void Screens24(params MonitorRect[] list)=>win.Run(new("screens",JsonSerializer.Serialize(list)));
+        Native24(plan24 with {Shared=side24 with {Key=main24.Key}});
+        await Eventually(()=>mac.View().Hardware==null,"invalid native plan withdraws the adapter");
+        Screens24(main24);
+        Native24(plan24);
+        await Eventually(()=>mac.View().Hardware?.Plan==plan24 && mac.View().Hardware.Phase=="idle","Windows supplies a validated layout");
+        mac.Run(Shortcut(mac,"临时扩展画中画"));
+        await Eventually(()=>win.View().Hardware?.Phase=="offer","old wide grant cannot authorize a new pair");
+        var request24=win.View().Hardware.Token;
+        win.Run(new("displayAccept",request24,mid));
+        await Eventually(()=>mac.View().Hardware?.Phase=="check","plan confirmed");
+        mac.Run(new("displayChecked",request24,wid));
+        await Eventually(()=>win.View().Hardware?.Phase=="prepare","native plan ready to extend");
+        Screens24(plan24.Panel("wide"),main24);
+        win.Run(new("displayReady",request24,mid));
+        await Eventually(()=>win.View().Picture is { Live:true,Screen.Key:"Side24" } && mac.View().Picture?.Live==true,"dynamic extension selects only the matching identity");
+        mac.Run(Shortcut(mac,"收回画中画并切到"));
+        await Eventually(()=>win.View().Hardware?.Phase=="idle" && mac.View().Switching,"custom plan waits for return");
+        Screens24(main24 with {Key="NotMain"});
+        win.Run(new("layoutRestored",request24,mid));
+        await Task.Delay(350);
+        if(!mac.View().Switching || win.View().Hardware.Phase!="idle") throw new Exception("wrong primary passed");
+        Screens24(main24);
+        await Eventually(()=>win.View().Hardware?.Phase=="offer","restored identity required before switching");
+        win.Run(new("displayStop",win.View().Hardware.Token,mid));
+        await Eventually(()=>mac.View().Hardware?.Phase=="idle","custom dual rejected");
+        mac.Run(Shortcut(mac,"临时扩展画中画"));
+        await Eventually(()=>mac.View().Hardware?.Phase=="check","scoped wide approval reused");
+        mac.Run(new("displayChecked",mac.View().Hardware.Token,wid));
+        await Eventually(()=>win.View().Hardware?.Phase=="prepare","second native preflight");
+        Screens24(main24,plan24.Panel("wide") with {Key="WrongPanel"});
+        win.Run(new("displayReady",win.View().Hardware.Token,mid));
+        await Eventually(()=>mac.View().Hardware?.Phase=="idle" && mac.View().Picture==null,"same resolution, wrong screen rejected");
+        Screens24(main24);
+        await Eventually(()=>mac.View().Board?.Target is [var m] && m==main24,"profile back to one screen");
+        var oldProfileButton=Shortcut(mac,"临时扩展画中画");
+        var changedPlan=plan24 with {Shared=side24 with {Key="Replaced"}};
+        Native24(changedPlan);
+        await Eventually(()=>mac.View().Hardware?.Plan==changedPlan,"profile replaced");
+        mac.Run(oldProfileButton);
+        if(mac.View().Hardware.Phase!="idle") throw new Exception("profile mismatch reused menu");
+        mac.Run(Shortcut(mac,"临时扩展画中画"));
+        await Eventually(()=>win.View().Hardware?.Phase=="offer","replaced display requires a new grant");
+        win.Run(new("displayStop",win.View().Hardware.Token,mid));
+        await Eventually(()=>mac.View().Hardware?.Phase=="idle","reject replaced display");
+        win.Run(new("displayAdapter","available"));
+        Screens24(rect);
+        await Eventually(()=>mac.View().Hardware is {Phase:"idle",Plan:null} && mac.View().Board?.Target is [var m] && m==rect,"legacy adapter remains usable");
         mac.Run(new("bindDisplay","missing|HDMI 1",wid));
         if(mac.View().Handoff.Local!="") throw new Exception("bound unknown output");
         mac.Run(new("bindDisplay",rect.Key+"|HDMI 1",wid));
         win.Run(new("bindDisplay",rect.Key+"|DP 2",mid));
         await Eventually(()=>win.View().Handoff.Remote=="HDMI 1" && mac.View().Handoff.Remote=="DP 2","two independent interface labels");
         async Task ExchangeDisplay(Link destination,Link source,bool cancel) {
-            destination.Run(new("takeDisplay",destination.View().Handoff.RemoteId,source.View().Id));
+            destination.Run(Shortcut(destination,"手动交接到本机"));
             await Eventually(()=>source.View().Handoff?.Phase=="offer","request requires return path");
             var token=source.View().Handoff.Token;
             destination.Run(new("seenDisplay",token,source.View().Id));
@@ -239,7 +438,7 @@ try
         await ExchangeDisplay(mac,win,false);
         await ExchangeDisplay(win,mac,false);
         mac.Run(new("takeDisplay",mac.View().Handoff.RemoteId,wid));
-        await Eventually(()=>win.View().Handoff.Phase=="offer","pending handoff");
+        await Eventually(()=>win.View().Handoff.Phase=="ready","manual return path remembered");
         win.Run(new("screens",JsonSerializer.Serialize(new[]{rect with {W=1600}})));
         await Eventually(()=>mac.View().Handoff?.Local=="" && win.View().Handoff?.Local=="" &&
             mac.View().Handoff.Phase=="" && win.View().Handoff.Phase=="","topology invalidates both bindings");
@@ -249,7 +448,7 @@ try
             return mac.View().Review;
         }
         void Apply(SceneReview plan) => mac.Run(new("applyScene",plan.Token,wid));
-        SaveScene(new("","阅读","对方","推荐","推荐","关闭","发送","推荐","推荐"));
+        SaveScene(new("","阅读","另一台电脑","推荐","推荐","关闭","发送","推荐","推荐"));
         var reading=mac.View().Scenes.Single();
         SaveScene(reading with {Id=""});
         if (mac.View().Scenes.Length!=1 || win.View().Scenes.Length!=0 || mac.View().Wanted.Length!=0)
@@ -286,7 +485,7 @@ try
         Apply(mainPlan);
         if(!mac.View().Peers.Single().AutoInput || mac.View().Peers.Single().AutoReverse ||
             mac.View().Sharing["发送文本"]!=held) throw new Exception("main changed unrelated clipboard");
-        SaveScene(sound with {Main="对方",Keys="关闭",Audio="关闭"});
+        SaveScene(sound with {Main="另一台电脑",Keys="关闭",Audio="关闭"});
         var off=Review(mac.View().Scenes.Single());
         if(off.NeedsInput || !off.Summary.Contains("→ 关闭")) throw new Exception("explicit off");
         Apply(off);
@@ -322,6 +521,13 @@ try
             if(!File.ReadAllBytes(destPath).SequenceEqual(payload) || !File.ReadAllBytes(sourcePath).SequenceEqual(payload))
                 throw new Exception("file content");
             File.Delete(destPath);
+            var duplicate=Path.Combine(dir,"样本 (1).bin");
+            from.Run(new("offerFile",sourcePath,to.View().Id));
+            await Eventually(()=>from.View().TransferFile==null && File.Exists(duplicate),"remembered receive directory");
+            if(!File.ReadAllBytes(duplicate).SequenceEqual(payload)) throw new Exception("collision bytes");
+            File.Delete(duplicate);
+            to.Run(new("deny","接收文件",from.View().Id));
+            to.Run(new("allow","接收文件",from.View().Id));
         }
         var rejectFile=await OfferFile(mac,win);
         win.Run(new("cancelFile",rejectFile,mid));
@@ -330,11 +536,13 @@ try
         File.WriteAllBytes(sourcePath,[]);
         AcceptFile(win,mac,modified,destPath);
         await Eventually(()=>win.View().TransferFile==null && !File.Exists(destPath),"changed source rejected");
+        win.Run(new("deny","接收文件",mid));
         var emptyFile=await OfferFile(mac,win);
         AcceptFile(win,mac,emptyFile,destPath);
         await Eventually(()=>mac.View().TransferFile==null && File.Exists(destPath) && new FileInfo(destPath).Length==0,"empty file");
         File.Delete(destPath);
         File.WriteAllBytes(sourcePath,new byte[2*1024*1024]);
+        win.Run(new("deny","接收文件",mid));
         var raceToken=await OfferFile(mac,win);
         AcceptFile(win,mac,raceToken,destPath);
         await Eventually(()=>win.View().TransferFile?.Offset>0,"write before target conflict");
@@ -356,6 +564,7 @@ try
         Console.WriteLine("PASS directory, symlink and size restrictions");
         File.WriteAllBytes(sourcePath,new byte[8*1024*1024]);
         foreach(var action in new[]{"cancelFile","deny","stop"}) {
+            win.Run(new("deny","接收文件",mid));
             var part=await OfferFile(mac,win);
             AcceptFile(win,mac,part,destPath);
             await Eventually(()=>win.View().TransferFile?.Offset>0,"partial write");
@@ -368,6 +577,105 @@ try
         if(!mac.View().FileMessage.Contains("中断") || !win.View().FileMessage.Contains("中断"))
             throw new Exception("lost interruption notice on reconnect");
         Console.WriteLine("PASS same-peer reconnect keeps interruption notice without replay");
+        win.Run(new("screens",JsonSerializer.Serialize(new[]{rect})));
+        await Eventually(()=>mac.View().CanShare && win.View().CanShare && mac.View().Board!=null && win.View().Board!=null,"shared layout before picture");
+        using var pictureHeartbeat=new System.Threading.Timer(_=>{
+            mac.Run(new("input","pulse",mac.View().InputSession));
+            win.Run(new("macInput","pulse",win.View().ReverseToken));
+        },null,0,150);
+        mac.Run(new("shareKeys","",wid));
+        win.Run(new("shareKeys","",mid));
+        await Eventually(()=>mac.View().Shared && win.View().Shared,"shared pair before picture");
+        string shared=mac.View().InputSession;
+        mac.Run(new("beginRecovery",recovery));
+        await Eventually(()=>!mac.View().Shared && !win.View().Shared && mac.View().Recovery==recovery,"recovery releases idle input without revocation");
+        mac.Run(new("endRecovery",recovery));
+        await Eventually(()=>mac.View().Shared && win.View().Shared && shared!=mac.View().InputSession,"recovery re-arms shared input with a new session");
+        shared=mac.View().InputSession;
+        var pip=await Ask();
+        if(!win.View().Picture.Live) throw new Exception("screen trust lost after reconnect");
+        await Eventually(()=>mac.View().Picture?.Live==true,"view while sharing keys");
+        win.Run(new("viewOnly","on"));
+        await Eventually(()=>mac.View().PeerViewOnly && !mac.View().PictureAllowed && mac.View().Shared,"Windows view-only keeps edge ready");
+        win.Run(new("viewOnly","off"));
+        mac.Run(new("viewOnly","on"));
+        await Eventually(()=>win.View().PeerViewOnly && !win.View().PictureAllowed,"Mac view-only");
+        mac.Run(new("viewOnly","off"));
+        await Eventually(()=>win.View().PictureAllowed && mac.View().PictureAllowed,"resume scoped picture");
+        pipEvents.Clear();
+        void SendPip(string op)=>mac.Run(new("pictureInput",op,shared+pip));
+        SendPip("enter,0,0");
+        SendPip("button,1,1");
+        SendPip("key,17,1");
+        await Eventually(()=>pipEvents.Count==2 && win.View().Across,"held key and drag before Deskflow");
+        mac.Run(new("externalInput","on"));
+        mac.Run(new("controlPicture",pip,wid));
+        await Eventually(()=>!mac.View().Shared && !win.View().Shared && win.View().PeerViewOnly &&
+            pipEvents.Count==4 && mac.View().ExternalInput && mac.View().Picture?.Token==pip && !mac.View().PictureAllowed,
+            "external keyboard releases key and drag, keeps picture live");
+        if(!mac.View().Peers.Single().AutoInput || !mac.View().Peers.Single().AutoReverse ||
+            !pipEvents.ToArray().Skip(2).SequenceEqual(new Stroke[]{new("key",17,0),new("button",1,0)}))
+            throw new Exception("Deskflow lost settings or held input");
+        mac.Run(new("viewOnly","on"));
+        mac.Run(new("externalInput","off"));
+        await Eventually(()=>mac.View().Shared && win.View().Shared && mac.View().InputSession!=shared &&
+            !mac.View().PictureAllowed && mac.View().ViewOnly,"external keyboard exit preserves explicit view-only");
+        mac.Run(new("viewOnly","off"));
+        await Eventually(()=>win.View().PictureAllowed && mac.View().PictureAllowed,"resume without replacing camera");
+        SendPip("enter,0,0");
+        SendPip("key,65,1");
+        await Task.Delay(150);
+        if(pipEvents.Count!=4 || win.View().Across) throw new Exception("external keyboard stale input");
+        shared=mac.View().InputSession;
+        pipEvents.Clear();
+        mac.Run(new("pictureInput","enter,0,0",shared+second));
+        SendPip("button,1,1");
+        await Task.Delay(100);
+        if(!pipEvents.IsEmpty || mac.View().Across) throw new Exception("stale or unarmed picture input");
+        SendPip("enter,0,0");
+        SendPip("move,12000,34000");
+        SendPip("button,1,1");
+        SendPip("key,65,1");
+        await Eventually(()=>pipEvents.Count==3 && win.View().Across,"picture click with shared keys");
+        SendPip("leave,0,0");
+        await Eventually(()=>!win.View().Across && pipEvents.Count==5,"picture releases held key and button");
+        if(!pipEvents.ToArray().SequenceEqual(new Stroke[]{new("move",12000,34000),new("button",1,1),new("key",65,1),new("key",65,0),new("button",1,0)}))
+            throw new Exception("picture stroke order");
+        mac.Run(new("input","enter,0,0",shared));
+        await Eventually(()=>win.View().Across,"edge reuses shared session after picture");
+        mac.Run(new("input","leave,0,0",shared));
+        await Eventually(()=>!win.View().Across && mac.View().InputSession==shared,"edge returns without disabling sharing");
+        SendPip("enter,0,0");
+        SendPip("button,1,1");
+        await Eventually(()=>win.View().Across && pipEvents.Count==6,"second picture entry");
+        win.Run(new("closePicture",pip,mid));
+        await Eventually(()=>mac.View().Picture==null && pipEvents.Count==7 && win.View().Shared && !win.View().Across,"closing picture releases shared drag and restores neutral");
+        pip=await Ask();
+        await Eventually(()=>mac.View().Picture?.Live==true && mac.View().Shared,"new picture after shared exit");
+        shared=mac.View().InputSession;
+        pipEvents.Clear();
+        SendPip("enter,0,0");
+        SendPip("unicode,20013,0");
+        SendPip("unicode,128578,0");
+        SendPip("key,17,1");
+        await Eventually(()=>pipEvents.Count==3,"Chinese and supplementary Unicode in picture");
+        pictureFocus=false;
+        await Eventually(()=>pipEvents.Count==4 && !win.View().Across && win.View().LastStop.Contains("前台窗口"),"focus loss releases Ctrl before another key");
+        if(pipEvents.Last()!=new Stroke("key",17,0)) throw new Exception("focus leaked");
+        await Eventually(()=>mac.View().Shared && win.View().Shared,"share rearmed after focus loss");
+        shared=mac.View().InputSession;
+        SendPip("enter,0,0");
+        SendPip("key,65,1");
+        await Eventually(()=>!win.View().Across && mac.View().InputSession!=shared && win.View().LastStop.Contains("前台窗口"),"wrong foreground rejects key and preserves reason");
+        if(pipEvents.Count!=4) throw new Exception("key leaked to other screen");
+        mac.Run(new("retryPicture",pip,wid));
+        await Eventually(()=>mac.View().Picture is {Live:true} fresh && fresh.Token!=pip,"explicit retry after camera disposal");
+        var lastPreview=mac.View().Picture.Token;
+        mac.Run(new("retryPicture",lastPreview,wid));
+        mac.Run(new("stop"));
+        if(mac.View().Switching) throw new Exception("pending retry survived disconnect");
+        mac.Run(new("connect","",wid));
+        await Eventually(()=>mac.View().CanPicture && mac.View().Picture==null && !win.View().Switching,"disconnect cancels pending retry");
         mac.Run(new("forget","",wid));
         if(mac.View().Scenes.Length!=0) throw new Exception("forgotten peer retained scenes");
         Console.WriteLine("PASS scene isolation, permission revocation, recommendation, overrides, rename, delete and review invalidation");
@@ -594,13 +902,13 @@ try
     a.Run(new("check","发送文本",bid));
     await Until(() => a.View().Status.Contains("本机未允许"), "local denial");
     a.Run(new("check","接收音频",bid));
-    await Until(() => a.View().Status.Contains("对端未允许"), "remote denial");
+    await Until(() => a.View().Status.Contains("另一台电脑未允许"), "remote denial");
     b.Run(new("allow","发送音频",aid));
     a.Run(new("check","接收音频",bid));
     await Until(() => a.View().Status.Contains("双方已允许"), "complementary grants");
     b.Run(new("deny","发送音频",aid));
     a.Run(new("check","接收音频",bid));
-    await Until(() => a.View().Status.Contains("对端未允许"), "remote revocation");
+    await Until(() => a.View().Status.Contains("另一台电脑未允许"), "remote revocation");
     await Until(() => a.View().Clipboard && b.View().Clipboard,"negotiated clipboard");
     var inboxA = new System.Collections.Concurrent.ConcurrentQueue<Transfer>();
     var inboxB = new System.Collections.Concurrent.ConcurrentQueue<Transfer>();

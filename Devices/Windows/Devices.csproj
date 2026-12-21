@@ -2,6 +2,7 @@
   <PropertyGroup>
     <OutputType>WinExe</OutputType>
     <TargetFramework>net10.0-windows</TargetFramework>
+    <DefineConstants>$(DefineConstants);DEVICES</DefineConstants>
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
     <UseWPF>true</UseWPF>
     <UseWindowsForms>true</UseWindowsForms>
@@ -11,6 +12,7 @@
     <Nullable>enable</Nullable>
   </PropertyGroup>
   <ItemGroup>
+    <Compile Include="../../Windows/Layout.cs;../../Windows/Screens.cs;../../Windows/Wide.cs" />
     <Compile Include="../../Windows/HD.cs" Link="HD.cs" />
     <PackageReference Include="TurboJpeg.Wrapper.Native.win-x64" Version="3.2.1.4" />
     <PackageReference Include="Vortice.Direct3D11" Version="3.8.3" />

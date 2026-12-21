@@ -6,9 +6,10 @@ struct LoginSetting:View {
         @Published var enabled=SMAppService.mainApp.status == .enabled
         @Published var note=""
     }
+    var compact=false
     @StateObject private var model=Model()
     var body:some View {
-        Toggle("登录时启动",isOn:Binding(get:{model.enabled},set:{ value in
+        let login=Toggle("登录时启动",isOn:Binding(get:{model.enabled},set:{ value in
             do {
                 model.note=""
                 if value { try SMAppService.mainApp.register() }
@@ -17,7 +18,8 @@ struct LoginSetting:View {
             let status=SMAppService.mainApp.status
             model.enabled=status == .enabled
             if status == .requiresApproval { model.note="请在系统设置中允许登录项。" }
-        })).toggleStyle(.switch).controlSize(.small)
+        }))
+        if compact {login.toggleStyle(.checkbox)} else {login.toggleStyle(.switch).controlSize(.small)}
         if !model.note.isEmpty { Button(model.note) { SMAppService.openSystemSettingsLoginItems() }.buttonStyle(.link) }
     }
 }
@@ -47,6 +49,7 @@ struct DeskView:View {
         @Published var zoom:CGFloat=1
         @Published var pan=CGSize.zero
     }
+    var compact=false
     @StateObject private var model=Model()
     @GestureState private var moving=CGSize.zero
     @GestureState private var drag=CGSize.zero
@@ -110,7 +113,7 @@ struct DeskView:View {
                 .overlay(RoundedRectangle(cornerRadius:16).stroke(.secondary.opacity(0.18)))
             HStack {
                 Image(systemName:"arrow.up.and.down.and.arrow.left.and.right").foregroundStyle(.secondary)
-                Text(offline != nil ? "对方离线 · 上次的屏幕排列" : d.Board==nil ? "连接后显示对方屏幕，同机屏幕沿用系统排列。" :
+                Text(offline != nil ? "\(d.deviceTitle) 离线 · 上次的屏幕排列" : d.Board==nil ? "连接后显示已配对设备的屏幕，同机屏幕沿用系统排列。" :
                     map.fitted ? "两端对齐 · 拖动可换边，沿绿色接缝跨屏" : "拖动调整位置，沿绿色接缝跨屏").foregroundStyle(.secondary)
                 Spacer()
             }.font(.callout)
@@ -131,7 +134,7 @@ struct DeskView:View {
     private func tile(_ r:CGRect,_ local:Bool,_ i:Int,_ scale:CGFloat)->some View {
         let w=max(1,r.width*scale-6), h=max(1,r.height*scale-6)
         let id=String(i+1)
-        let label=(local ? "本机 " : "对方 ")+id
+        let label=id+" · "+(local ? "本机 "+d.Name : d.deviceTitle)
         let native = local ? r : map.Target[i].rect
         let size="\(Int(native.width)) × \(Int(native.height))"
         let tint=local ? Color(red:0.27,green:0.46,blue:0.9) : Color(red:0.02,green:0.62,blue:0.55)
@@ -171,7 +174,7 @@ struct SharingControls:View {
     private func clipboard(_ kind:String,_ symbol:String) -> some View {
         let wanted=d.Wanted.filter{$0.hasSuffix(kind)}
         let active=d.Sharing.keys.filter{$0.hasSuffix(kind)}
-        let note=active.count==2 ? "双向同步中" : active.first ?? (wanted.isEmpty ? "同步新复制的"+kind : "等待对端开启")
+        let note=active.count==2 ? "双向同步中" : active.first ?? (wanted.isEmpty ? "同步新复制的"+kind : "等待另一台电脑开启")
         return row(symbol,kind+"剪贴板",note,.teal,on:!wanted.isEmpty) { on in
             store.send("clipKind",kind,p.Id,Data([on ? 1:0]))
         }
@@ -185,17 +188,17 @@ struct SharingControls:View {
         let win=p.AutoReverse==true || d.MacEdge==true && !d.macToken.isEmpty
         let both=p.AutoInput && p.AutoReverse==true
         let active=d.Shared==true
-        let note=active ? (d.OnMac==true ? "正在使用对方的键鼠" : d.Across==true ? "正在使用本机的键鼠" : "已就绪 · 任一边都能主动跨屏") :
-            both ? "等待另一台电脑开启共享" : "两台电脑都能使用自己的键鼠控制对方"
+        let note=d.ExternalInput==true ? "Deskflow 正在运行 · 暂停键鼠，保留原设置" : active ? (d.OnMac==true ? "正在使用 \(d.deviceTitle) 的键鼠" : d.Across==true ? "正在使用本机的键鼠" : "已就绪 · 任一边都能主动跨屏") :
+            both ? "等待另一台电脑开启共享" : "两台电脑都能用自己的键鼠跨屏操作"
         VStack(alignment:.leading,spacing:10) {
             if d.CanShare==true {
-                row("keyboard","键鼠共享",note,.blue,on:both,enabled:both || d.Board != nil && (!d.InputWanted || !d.Edge.isEmpty) && (d.macRequest.isEmpty || d.MacEdge==true)) { on in
+                row("keyboard","键鼠共享",note,.blue,on:both,enabled:both || d.ExternalInput != true && d.Board != nil && (!d.InputWanted || !d.Edge.isEmpty) && (d.macRequest.isEmpty || d.MacEdge==true)) { on in
                     if !on { store.send("stopKeys","",p.Id) }
                     else if allow() { store.send("shareKeys","",p.Id) }
                 }
                 if !both && (mac || win) {
                     HStack {
-                        Text("单向共享 · 使用"+(mac ? "本机" : "对方")+"键鼠").foregroundStyle(.secondary)
+                        Text("单向共享 · 使用"+(mac ? "本机" : d.deviceTitle+" 的")+"键鼠").foregroundStyle(.secondary)
                         Spacer()
                         Button("关闭单向共享") { store.send("stopKeys","",p.Id) }
                     }

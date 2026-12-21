@@ -1,3 +1,11 @@
+#if DEVICES
+using System;
+using System.Linq;
+using System.IO;
+using System.Threading;
+using System.Drawing;
+namespace Devices.FixedDisplay;
+#endif
 #if WINDOWS
 using System.Runtime.InteropServices;
 
@@ -12,9 +20,13 @@ sealed class Wide : IDisposable {
     uint count,num;
     byte[] paths=[],modes=[];
     bool moved,owns;
+    #if DEVICES
+    internal static readonly string Marker=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"DualDeskDevices","wide.pending");
+    #else
     static readonly string Marker=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"DualDesk","wide.pending");
+    #endif
     public static bool Pending=>File.Exists(Marker);
-    public static volatile bool Running;
+    public static volatile bool Running=false;
     public static volatile string Stage="idle";
     Screens.Display? original;
     static string Describe(Rectangle r) => $"{r.Width}x{r.Height}@{r.X},{r.Y}";
@@ -50,7 +62,7 @@ sealed class Wide : IDisposable {
             if(code==0 && WaitForRight(right) is Rectangle placed) return placed;
             Stage="move-"+code+"-config";
             if(Screens.State()!="Dual") break;
-            Reorder();
+            Reorder(right);
             if(WaitForRight(right) is Rectangle fallback) return fallback;
             Stage="position";
             break;
@@ -65,7 +77,7 @@ sealed class Wide : IDisposable {
         }
         return null;
     }
-    void Reorder() {
+    void Reorder(int primaryWidth) {
         if(GetDisplayConfigBufferSizes(Active,out count,out num)!=0 || count>32 || num>128) throw new InvalidOperationException();
         paths=new byte[count*PathBytes];modes=new byte[num*ModeBytes];
         if(QueryDisplayConfig(Active,ref count,paths,ref num,modes,IntPtr.Zero)!=0 || count!=2) throw new InvalidOperationException();
@@ -74,8 +86,13 @@ sealed class Wide : IDisposable {
             int offset=i*ModeBytes;
             if(BitConverter.ToInt32(modes,offset)!=1) continue;
             int w=BitConverter.ToInt32(modes,offset+16),h=BitConverter.ToInt32(modes,offset+20);
+            #if DEVICES
+            if(BitConverter.ToInt32(modes,offset+28)==0 && BitConverter.ToInt32(modes,offset+32)==0) width=primaryWidth;
+            else if(w>h) second=offset;
+            #else
             if(w<h) width=w;
             if(w>h) second=offset;
+            #endif
         }
         if(width<=0 || second<0) throw new InvalidOperationException();
         var temp=(byte[])modes.Clone();
@@ -87,6 +104,9 @@ sealed class Wide : IDisposable {
     }
     public void Dispose(){
         if(!owns) return;
+        #if DEVICES
+        if(Screens.State()=="Dual" && !Layout.MatchesSavedPair(true)) return;
+        #endif
         if(moved && Screens.State()=="Dual") SetDisplayConfig(count,paths,num,modes,Supplied|Apply);
         if(original!=null && Screens.Read(out _,out var second)=="Dual" && second?.Name==original.Name &&
            second.Bounds.Location!=original.Bounds.Location) original.Move(original.Bounds.X,original.Bounds.Y);

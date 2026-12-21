@@ -7,7 +7,7 @@ DualDesk 自有部分采用 Apache-2.0。以下组件沿用各自的许可。不
 
 ## macOS · Display switching / 显示器切换
 
-The 1.0 Mac app uses [m1ddc](https://github.com/waydabber/m1ddc/tree/13d3c78010cf0d6e04cbfd5875cf55c2eaa2d5c7) (MIT) to select the monitor input.
+The 1.0 and Devices Mac apps use [m1ddc](https://github.com/waydabber/m1ddc/tree/13d3c78010cf0d6e04cbfd5875cf55c2eaa2d5c7) (MIT) to select the monitor input.
 The source and license are in `ThirdParty/m1ddc/`. The app includes `Contents/Resources/m1ddc-LICENSE`.
 
 ## Windows · Screen capture / 屏幕采集

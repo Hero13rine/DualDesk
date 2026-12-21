@@ -44,10 +44,11 @@ static class ScreenService
     {
         link.Run(new("screens",JsonSerializer.Serialize(Current())));
     }
+    internal static string KeyForPath(string path)=>Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(
+        System.Text.Encoding.UTF8.GetBytes(path)))[..24];
     public static MonitorRect[] Current(bool strict=false) => Forms.Screen.AllScreens.Select(s=>{
             var b=s.Bounds;
-            var key=Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(
-                System.Text.Encoding.UTF8.GetBytes(Identity(s.DeviceName,strict))))[..24];
+            var key=KeyForPath(Identity(s.DeviceName,strict));
             return new MonitorRect(key,b.X,b.Y,b.Width,b.Height);
         }).OrderBy(s=>s.Key,StringComparer.Ordinal).ToArray();
 
@@ -185,7 +186,7 @@ sealed class DesktopPanel : Canvas
             int number=mac ? i+1:i-a.Length+1;
             double width=Math.Max(1,r.W*scale-6),height=Math.Max(1,r.H*scale-6);
             var native=mac ? r : m?.Target[number-1] ?? r;
-            string title=(mac ? "对方 ":"本机 ")+number;
+            string title=number+" · "+(mac ? state.DeviceTitle():"本机 "+state.Name);
             var tint=mac ? Color.FromRgb(68,118,230):Color.FromRgb(5,158,140);
             bool active=mac ? state.Across : state.OnMac;
             var tile=new Border {
@@ -196,7 +197,7 @@ sealed class DesktopPanel : Canvas
                 Background=new LinearGradientBrush(Color.FromArgb(62,tint.R,tint.G,tint.B),
                     Color.FromArgb(20,tint.R,tint.G,tint.B),50),
                 Child=new TextBlock {Text=(width<94 ? number.ToString():title)+(width>112 && height>64 ? $"\n{native.W} × {native.H}":""),
-                    IsHitTestVisible=false,TextAlignment=TextAlignment.Center,VerticalAlignment=VerticalAlignment.Center,
+                    IsHitTestVisible=false,TextTrimming=TextTrimming.CharacterEllipsis,TextAlignment=TextAlignment.Center,VerticalAlignment=VerticalAlignment.Center,
                     FontWeight=FontWeights.SemiBold,FontSize=14}
             };
             var move=source==null || source==mac ? drag:default;

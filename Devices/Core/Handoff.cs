@@ -1,3 +1,5 @@
+using System.Text.Json;
+
 namespace Devices;
 
 // Never infer an input from an OS display number. Both ports are user labels.
@@ -13,6 +15,8 @@ public sealed partial class Link
         name.Trim()==name && name.All(c=>char.IsLetterOrDigit(c) || " -_./".Contains(c));
     DisplayPort? Bound => online!="" && desk!=null && Current.Port is {} p && p.Layout==desk.Key &&
         monitors.Any(m=>m.Key==p.Key) ? p : null;
+    string? BindingScope => Bound is {} local && partner?.Binding is {} remote
+        ? JsonSerializer.Serialize(new[]{local,remote}) : null;
     ExchangeState DisplayState() => new(Bound,phase,phase=="" ? cancelled : turn,target);
     HandoffView? HandoffStatus()
     {
@@ -20,9 +24,9 @@ public sealed partial class Link
         var local=Bound?.Port ?? "";
         var remote=partner.Binding?.Port ?? "";
         string note=phase switch {
-            "ask"=>"等待对方确认回切方式。请先保留两端的本机操作入口。",
+            "ask"=>"正在核对回切方式。请先保留两端的本机操作入口。",
             "offer"=>"请核对同一台显示器和两个接口。确认可用显示器按键切回本机后再允许。",
-            "ready"=>"请对方使用显示器按键切源。保留当前输出，等待对方确认画面。",
+            "ready"=>"请用显示器按键切源。保留当前输出，看到画面后在目标电脑确认。",
             "switch"=>"请用显示器按键切到 "+local+"。无画面请切回 "+remote+" 并取消。",
             _=>outcome!="" ? outcome : Current.Port!=null && local=="" ? "布局已改变，请重新绑定。"
                 : "仅引导手动切源。双方保留当前布局，物理输入源未读取。"
@@ -47,19 +51,20 @@ public sealed partial class Link
         if (cmd.Action=="bindDisplay" && phase=="" && cmd.Value.Split('|') is [var key,var port] &&
             monitors.Any(m=>m.Key==key) && ValidPort(port))
         {
-            Replace(Current with {Port=new(key,port,desk.Key,Guid.NewGuid().ToString("N"))});
+            Replace(Current with {TrustedBinding=null,Port=new(key,port,desk.Key,Guid.NewGuid().ToString("N"))});
             ClearHandoff();
         }
         else if (cmd.Action=="bindDisplay")
             outcome="请选择当前屏幕和 1–24 位接口名称，可用字母、数字、空格及 -_./";
         else if (cmd.Action=="unbindDisplay")
         {
-            Replace(Current with {Port=null});
+            Replace(Current with {TrustedBinding=null,Port=null});
             ClearHandoff();
         }
-        else if (cmd.Action=="takeDisplay" && phase=="" && Bound!=null && partner.Binding is {} other &&
+        else if (cmd.Action=="takeDisplay" && recovery=="" && phase=="" && Bound!=null && partner.Binding is {} other &&
                  cmd.Value==other.Nonce && partner.Phase is "" or "seen")
         {
+            Grant(Current,["发送显示交接"]);
             phase="ask";
             target=other.Nonce;
             turn=Guid.NewGuid().ToString("N");
@@ -72,6 +77,7 @@ public sealed partial class Link
             if (cmd.Action=="cancelDisplay") CancelHandoff();
             if (cmd.Action=="allowDisplay" && phase=="offer")
             {
+                Remember(Current with {TrustedBinding=BindingScope},"接收显示交接");
                 phase="ready";
                 dirty=true;
             }
@@ -99,9 +105,11 @@ public sealed partial class Link
         partner=next;
         if (changed && phase!="") { CancelHandoff(); return; }
         if (changed) outcome="";
+        if (next.Phase=="ask" && recovery!="" && phase=="") { cancelled=next.Token; return; }
         if (next.Phase=="ask" && phase=="" && next.Token!=cancelled && next.Binding!=null && Bound?.Nonce==next.Target && next.Target!=null)
         {
-            phase="offer";
+            phase=Current.Grants?.Contains("接收显示交接")==true && BindingScope is {} scope &&
+                Current.TrustedBinding==scope ? "ready":"offer";
             turn=next.Token;
             target=next.Binding.Nonce;
             deadline=Now+60000;
@@ -119,6 +127,6 @@ public sealed partial class Link
         }
         if (next.Phase=="") { CancelHandoff(); return; }
         if (phase=="ask" && next.Phase=="ready") { phase="switch"; dirty=true; }
-        if (phase=="ready" && next.Phase=="seen") ClearHandoff("对方已人工确认画面。物理输入源未读取。");
+        if (phase=="ready" && next.Phase=="seen") ClearHandoff("目标电脑已人工确认画面。物理输入源未读取。");
     }
 }

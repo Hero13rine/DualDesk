@@ -93,7 +93,7 @@ public sealed partial record Desk(MonitorRect[] Source, MonitorRect[] Target, Of
 public sealed partial class Link
 {
     // Sent only on changes, in the existing permission round after V5 negotiation.
-    sealed record DeskUpdate(MonitorRect[] Screens, string Key, Offset? Location, int Identify, int Edit, bool Ready, string FitSide="", ExchangeState? Handoff=null);
+    sealed record DeskUpdate(MonitorRect[] Screens, string Key, Offset? Location, int Identify, int Edit, bool Ready, string FitSide="", ExchangeState? Handoff=null, DisplayWire? Hardware=null, ScreenInfo? Screen=null);
     bool canFit;
     MonitorRect[] monitors = [], otherScreens = [];
     Desk? desk;
@@ -107,7 +107,10 @@ public sealed partial class Link
 
     void ClearDesk()
     {
+        menuRevision++;
+        remoteScreen=null; pendingSwitch=null; closingCamera=stoppedPicture=restoredLayout="";
         partner=null; ClearHandoff(); cancelled="";
+        FinishDisplay(); remoteAdapter=false; finishedDisplay=displayNote="";
         aligned=false;
         desk=null;
         otherScreens=[];
@@ -116,6 +119,7 @@ public sealed partial class Link
     }
     void Rebuild()
     {
+        menuRevision++;
         EndPicture();
         partner=null; ClearHandoff();
         ResetShared();
@@ -217,19 +221,27 @@ public sealed partial class Link
             if (!matches) dirty=true;
             aligned=matches;
         }
-        ReadHandoff(update.Handoff);
+        // Keep idle binding metadata while the independent hardware lease is pending.
+        // Otherwise a rejection without topology change removes both sets of controls.
+        if(display==null || update.Handoff?.Phase=="") ReadHandoff(update.Handoff);
+        if(update.Screen?.Plan is {} profile && !profile.Valid()) throw new InvalidDataException();
+        if(role=="S1" && remoteScreen?.Plan!=update.Screen?.Plan){CancelSwitch();menuRevision++;}
+        if(remoteScreen?.SupportsPlan!=update.Screen?.SupportsPlan && localPlan!=null) dirty=true;
+        remoteScreen=update.Screen;
+        ReadDisplay(update.Hardware);
+        CheckSwitch();
         receivedEdit=update.Edit;
         Publish();
     }
     void PrepareDesk()
     {
-        if (!modern || !restore || suspended.Count!=0 || releasePending) return;
+        if (!modern || !restore || recovery!="" || suspended.Count!=0 || releasePending) return;
         var p=Current;
         restore=false;
         foreach (var d in p.Sync ?? [])
             if (Directions.Contains(d) && p.Grants?.Contains(d)==true)
                 wanted.TryAdd(d,Guid.NewGuid().ToString("N"));
-        if (!samePlatform && !Mutual && reverseRequest=="" && desk!=null && role=="S1" && aligned && receiverReady && p.AutoInput && p.Grants?.Contains(SendInput)==true && intent=="")
+        if (!externalInput && !samePlatform && !Mutual && reverseRequest=="" && desk!=null && role=="S1" && aligned && receiverReady && p.AutoInput && p.Grants?.Contains(SendInput)==true && intent=="")
         {
             edge=IsSide(p.Placement) ? p.Placement : "right";
             intent=Guid.NewGuid().ToString("N");
@@ -325,7 +337,7 @@ public sealed partial class Link
                 EndInput();
                 edge=IsSide(peer.Placement) ? peer.Placement : "right";
                 intent=Guid.NewGuid().ToString("N");
-                status=receiverReady ? "正在开启跨屏" : "等待对方允许跨屏";
+                status=receiverReady ? "正在开启跨屏" : "等待另一台电脑允许跨屏";
             }
         }
         if (cmd.Action=="remember" && cmd.Value is "文本" or "全部" or "图片")

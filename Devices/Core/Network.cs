@@ -69,7 +69,7 @@ public sealed partial class Link
             {
                 status = e is AuthenticationException ? "身份验证失败，请核对地址和设备" :
                     e is InvalidDataException ? "协议不兼容，请升级双方应用" :
-                    "无法直连，请检查对端是否开启、网络隔离和防火墙";
+                    "无法直连，请检查另一台电脑是否开启、网络隔离和防火墙";
                 if (e is AuthenticationException) waitForHint=true;
                 if (e is InvalidDataException) paused=true;
             }
@@ -186,7 +186,7 @@ public sealed partial class Link
                 {
                     if (client != active) return;
                     clipboard = supported;
-                    if (!supported) status = "对端版本不支持剪贴板，请升级";
+                    if (!supported) status = "另一台电脑版本不支持剪贴板，请升级";
                     Publish();
                 }
             }
@@ -219,7 +219,7 @@ public sealed partial class Link
         {
             lock(gate) if(active==client) NoteStop(error switch {
                 OperationCanceledException=>"连接响应超时",
-                EndOfStreamException=>"对端关闭了连接",
+                EndOfStreamException=>"另一台电脑关闭了连接",
                 InvalidDataException=>"收到不兼容的通信数据",
                 _=>"连接中断，正在重连"
             });
@@ -257,7 +257,7 @@ public sealed partial class Link
             updated=modern;
             if (updated && dirty)
             {
-                packet=JsonSerializer.Serialize(new DeskUpdate(monitors,desk?.Key ?? "",desk?.Shift,identify,edit,!Mutual && Current.AutoInput && Current.Grants?.Contains(InputGrant)==true,desk?.FitSide ?? "",DisplayState()))+"\n";
+                packet=JsonSerializer.Serialize(new DeskUpdate(monitors,desk?.Key ?? "",desk?.Shift,identify,edit,!Mutual && Current.AutoInput && Current.Grants?.Contains(InputGrant)==true,desk?.FitSide ?? "",DisplayState(),DisplayPacket(),LocalScreen()))+"\n";
                 dirty=false;
             }
         }
@@ -296,8 +296,8 @@ public sealed partial class Link
             probe = "";
             status = "上次核对 · " + request + (result switch {
                 "allowed" => "双方已允许",
-                "denied" => "对端未允许，请在对方设备核对相反方向",
-                "unsupported" => "对端不支持，请升级",
+                "denied" => "另一台电脑未允许，请开启对应方向",
+                "unsupported" => "另一台电脑不支持，请升级",
                 _ => throw new InvalidDataException()
             });
             Publish();
@@ -390,7 +390,7 @@ public sealed partial class Link
                 EndAdd();
                 status = Now >= expires ? "配对已超时，请重新添加" :
                     e is InvalidDataException ? "协议不兼容，请升级双方应用" :
-                    "配对未完成，对端取消、连接中断或保存失败";
+                    "配对未完成，另一台电脑取消、连接中断或保存失败";
                 Publish();
             }
             throw;

@@ -8,6 +8,7 @@ public readonly record struct Stroke(string Kind, int X, int Y = 0)
     [System.Text.Json.Serialization.JsonIgnore]
     public bool Valid => Kind switch {
         "enter" or "leave" => X == 0 && Y == 0,
+        "unicode" => X is >=32 and <=0x10ffff and not (>=0xd800 and <=0xdfff) and not 127 && Y==0,
         "move" => X is >= 0 and <= 65535 && Y is >= 0 and <= 65535,
         "wheel" or "horizontal" => X is >= -1200 and <= 1200 && Y == 0,
         "button" => X is >= 1 and <= 5 && Y is 0 or 1,
@@ -21,11 +22,13 @@ public readonly record struct Stroke(string Kind, int X, int Y = 0)
 public sealed class InputSink(Func<Stroke,bool> inject)
 {
     public Func<(int Width,int Height)>? Desktop { get; init; }
+    public Func<MonitorRect,bool>? Focused { get; init; }
     readonly List<Stroke> held = new();
+    internal bool HoldingKey => held.Any(s=>s.Kind=="key");
     public bool Apply(Stroke s)
     {
         if (!s.Valid || s.Kind is "enter" or "leave") return false;
-        if (s.Kind is "move" or "wheel" or "horizontal") return inject(s);
+        if (s.Kind is "unicode" or "move" or "wheel" or "horizontal") return inject(s);
         var down = s with { Y = 1 };
         if (s.Y == 0 && !held.Contains(down)) return true;
         if (!inject(s)) return false;
@@ -58,8 +61,34 @@ public sealed partial class Link
     string edge = "";
     int width, height;
     bool across;
+    bool viewOnly, receivingPicture, externalInput;
+    bool PictureAllowed=>!externalInput && !viewOnly && remoteScreen is {Scoped:true,ViewOnly:false};
+    void ReleasePictureInput(){
+        if(sharedPicture || receivingPicture && sharedToken!="") ResetShared();
+        if(pictureControl || receivingPicture) EndInput();
+    }
+    static bool IsPictureStart(Stroke s)=>s.Kind?.StartsWith("pip:",StringComparison.Ordinal)==true;
+    bool StartPictureInput(Stroke s){
+        if(!PictureAllowed || picture is not {Live:true} p || s.Kind!="pip:"+p.Token || !sink!.Release()) return false;
+        receivingPicture=true;
+        return true;
+    }
+    const string FocusLost="请将前台窗口移到共享屏幕，再点击画面";
+    bool PictureFocusLost => receivingPicture && picture is {Live:true} p && sink!.Focused?.Invoke(p.Screen)==false;
+    bool Inject(Stroke s,out bool focusLost){
+        focusLost=false;
+        if(!receivingPicture) return s.Kind!="unicode" && sink!.Apply(s);
+        if(!PictureAllowed || picture is not {Live:true}) return false;
+        if(s.Kind is "key" or "unicode" && PictureFocusLost){
+            focusLost=true;
+            NoteStop(FocusLost);
+            return false;
+        }
+        return sink!.Apply(s);
+    }
     bool ApplyInput(Stroke s)
     {
+        if (IsPictureStart(s)) return edge=="" && StartPictureInput(s);
         if (!s.Valid) return false;
         if (s.Kind is "enter" or "leave")
         {
@@ -68,11 +97,12 @@ public sealed partial class Link
             Publish();
             return true;
         }
-        return (edge == "" || across) && sink!.Apply(s);
+        return (edge == "" || across) && Inject(s,out _);
     }
     void EndInput()
     {
         pictureControl=false;
+        receivingPicture=false;
         if (inputRequests && role == "R1")
         {
             if (request != "") answer = "-" + request;
@@ -134,10 +164,12 @@ public sealed partial class Link
                     throw new InvalidDataException();
                 if (next != request)
                 {
-                    status = next == "" ? "对方已取消键鼠请求" : "收到键鼠共享请求";
+                    status = next == "" ? "另一台电脑已取消键鼠请求" : "收到键鼠共享请求";
                     request = next;
                     requestedEdge = next == "" ? "" : side;
-                    if (modern && request!="" && (requestedEdge=="" ? Current.PadTrusted : !Mutual && desk!=null && Current.AutoInput) &&
+                    bool trusted=modern ? (requestedEdge=="" ? Current.PadTrusted : !Mutual && desk!=null && Current.AutoInput)
+                        : Current.LegacyInputScopes?.Contains(requestedEdge)==true;
+                    if (request!="" && trusted &&
                         Current.Grants?.Contains(ReceiveInput)==true && !releasePending) AnswerInput();
                     changed = true;
                 }
@@ -145,7 +177,7 @@ public sealed partial class Link
             if (requests && intent != "" && intent == local.N &&
                 (role == "S1" ? remote.Answer == "-" + intent : !ready))
             {
-                status = role == "S1" ? (session == "" ? "对方已拒绝键鼠请求" : "对方已停止键鼠共享") : "键鼠请求已结束";
+                status = role == "S1" ? (session == "" ? "另一台电脑已拒绝键鼠请求" : "另一台电脑已停止键鼠共享") : "键鼠请求已结束";
                 EndInput();
                 changed = true;
             }
@@ -169,6 +201,8 @@ public sealed partial class Link
                 {
                     status = "键鼠共享已连接";
                     session = key;
+                    if(role=="S1" && pictureControl && picture!=null)
+                        strokes.Add(new("pip:"+picture.Token,0));
                     edge = side;
                     if (edge != "") (width,height) = (target.W,target.H);
                     lastPulse = Now;

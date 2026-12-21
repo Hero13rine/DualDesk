@@ -12,18 +12,18 @@ sealed partial class Dashboard
     StackPanel FilesPanel(Snapshot state,PeerView peer)
     {
         var panel=new StackPanel();
-        string name=peer.Alias=="" ? peer.Name : peer.Alias;
+        string name=state.DeviceTitle();
         if(state.TransferFile is {} f)
         {
-            var note=f.Phase switch {"offer"=>"等待对方接收","wait"=>"收到文件请求","send"=>"发送中",_=>"接收中"};
+            var note=f.Phase switch {"offer"=>"等待 "+name+" 接收","wait"=>"收到文件请求","send"=>"发送中",_=>"接收中"};
             panel.Children.Add(Label($"{note} · {f.Name} · {f.Length} 字节"));
             if(f.Phase is "send" or "receive")
                 panel.Children.Add(new ProgressBar {Maximum=Math.Max(1,f.Length),Value=f.Offset,Height=6});
             var cancel=ActionButton(f.Phase=="wait" ? "拒绝":"取消传输",()=>link.Run(new("cancelFile",f.Token,peer.Id)));
             if(f.Phase=="wait")
-                panel.Children.Add(Row(ActionButton("选择保存位置",()=>{
+                panel.Children.Add(Row(ActionButton("选择位置并记住",()=>{
                     var dialog=new Microsoft.Win32.SaveFileDialog {
-                        Title="接收来自 "+name+" 的文件 · 请使用新文件名，仅接收可信文件",
+                        Title="接收来自 "+name+" 的文件 · 记住此目录并自动接收，同名另存",
                         FileName=f.Name,OverwritePrompt=true,AddExtension=false
                     };
                     if(dialog.ShowDialog(this)==true)
@@ -35,7 +35,7 @@ sealed partial class Dashboard
         {
             void Confirm(string file)
             {
-                if (MessageBox.Show(this,"向 "+name+" 发送副本？\n"+file,"发送文件",MessageBoxButton.YesNo,
+                if (peer.SendFilesTrusted || MessageBox.Show(this,"向 "+name+" 发送副本并记住许可？\n"+file,"发送文件",MessageBoxButton.YesNo,
                     MessageBoxImage.Question,MessageBoxResult.No)==MessageBoxResult.Yes)
                     link.Run(new("offerFile",file,peer.Id));
             }

@@ -7,12 +7,83 @@ final class SyntheticWindow: NSWindow {
 }
 
 @main struct Trial {
+    @MainActor static func recoveryTrial() throws {
+        var reads:[SignalCheck.Reading]=[.hdmi,.unknown,.hdmi,.hdmi]
+        let settled=SignalCheck.probe(valid:{true},wait:{},read:{reads.removeFirst()})
+        precondition(settled?.stable==true && reads.isEmpty)
+        reads=[.dp,.unknown,.unavailable,.hdmi]
+        let unstable=SignalCheck.probe(valid:{true},wait:{},read:{reads.removeFirst()})
+        precondition(unstable?.stable==false && reads.isEmpty)
+        let canceled=DisplayPermit()
+        precondition(SignalCheck.probe(valid:{canceled.active},wait:{canceled.cancel()},read:{.hdmi})==nil)
+        precondition(settled!.warning(restored:true)==nil)
+        precondition(settled!.warning(restored:false) != nil)
+        precondition(SignalCheck(samples:[.hdmi,.changed]).warning(restored:true)?.contains("变化")==true)
+        let warning=unstable!.warning(restored:true)!
+        let check=ImageRenderer(content:ReturnCheckPanel(message:warning,problem:{},dismiss:{}).background(Color(nsColor:.windowBackgroundColor)))
+        check.scale=2
+        let snapshot=NSBitmapImageRep(cgImage:check.cgImage!)
+        try snapshot.representation(using:.png,properties:[:])!.write(to:URL(fileURLWithPath:"build/return-check.png"))
+        print("PASS normal HDMI is silent, warning on failed restore, changed mode or unstable signal")
+        let timer=ReturnHintTimer()
+        var hides=0
+        precondition(ReturnHintTimer.duration==6)
+        timer.start(after:0.04){hides+=100}
+        timer.start(after:0.10){hides+=1}
+        RunLoop.main.run(until:Date().addingTimeInterval(0.22))
+        precondition(hides==1)
+        timer.start(after:0.04){hides+=1}
+        timer.cancel()
+        RunLoop.main.run(until:Date().addingTimeInterval(0.10))
+        precondition(hides==1)
+        for hotkey in [true,false] {
+            let view=ReturnHint(shortcut:hotkey,home:{},quick:{},dismiss:{})
+            let preview=ImageRenderer(content:view.padding(6).background(Color(nsColor:.windowBackgroundColor)))
+            preview.scale=2
+            let bitmap=NSBitmapImageRep(cgImage:preview.cgImage!)
+            precondition(bitmap.pixelsWide<600 && bitmap.pixelsHigh<150)
+            try bitmap.representation(using:.png,properties:[:])!.write(to:URL(fileURLWithPath:"build/return-hint-\(hotkey).png"))
+        }
+        print("PASS return hint timeout, reopen, cancellation and unavailable shortcut layout")
+        for n in 0...7 {
+            var steps=""
+            let permit=DisplayPermit()
+            if n==0 {permit.cancel()}
+            let result=DisplayRecovery.run(permit:permit,
+                ready:{steps+="A";if n==1 {permit.cancel()};return n != 2},
+                pause:{steps+="B";if n==4 {permit.cancel()};return n != 3},
+                resume:{steps+="C";return n != 4},
+                readHDMI:{steps+="D";return n != 5},
+                originalMode:{steps+="E";return n != 6})
+            precondition(steps==["","A","A","AB","ABC","ABCD","ABCDE","ABCDE"][n])
+            precondition(result==[DisplayRecovery.Result.blocked,.blocked,.blocked,.uncertain,.uncertain,.uncertain,.changed,.readBack][n])
+        }
+        print("PASS recovery cancellation during preflight, unconditional resume, uncertain DDC and mode mismatch")
+        for i in 0...2 {
+            let pipe=Pipe()
+            if i==0 {try pipe.fileHandleForWriting.close()}
+            var checks=0
+            OutputLease.waitForRelease(pipe.fileHandleForReading.fileDescriptor,timeout:0.05,interval:5){
+                checks+=1
+                return i != 1
+            }
+            precondition(i==0 ? checks==0 : i==1 ? checks==1 : checks>1)
+            if i != 0 {try pipe.fileHandleForWriting.close()}
+        }
+        print("PASS output helper pipe EOF, lid closure and stalled parent deadline without display changes")
+        let panel=ImageRenderer(content:RecoveryPanel(busy:false,notice:"",quick:{},rebuild:{},dismiss:{}).background(Color(nsColor:.windowBackgroundColor)))
+        panel.scale=2
+        let image=NSBitmapImageRep(cgImage:panel.cgImage!)
+        try image.representation(using:.png,properties:[:])!.write(to:URL(fileURLWithPath:"build/recovery-panel.png"))
+    }
+
     @MainActor static func inputTrial() {
         let bounds = NSRect(x:0,y:0,width:400,height:200)
         let w = SyntheticWindow(contentRect:bounds,styleMask:.titled,backing:.buffered,defer:false)
         w.isReleasedWhenClosed = false
         let pad = ControlSurface(frame:bounds)
         w.contentView = pad
+        pad.syntheticSecureInput=false
         var commands = [String]()
         func click(_ x:CGFloat) -> NSEvent {
             NSEvent.mouseEvent(with:.leftMouseDown,location:.init(x:x,y:100),modifierFlags:[],timestamp:0,
@@ -68,6 +139,71 @@ final class SyntheticWindow: NSWindow {
         precondition(commands==["inputmove,16383,32767"])
         pad.stop()
         print("PASS selected negative-origin screen in scaled picture")
+        var releases=0
+        var permit=false
+        commands=[]
+        pad.bind("shared",claim:{permit},release:{ releases+=1 }) { commands.append($0+$1) }
+        pad.mouseDown(with:click(200))
+        precondition(commands.isEmpty)
+        permit=true
+        for reason in 0...3 {
+            commands=[]
+            pad.mouseDown(with:click(200))
+            pad.mouseUp(with:click(200))
+            precondition(commands==["inputenter,0,0","inputmove,16383,32767","inputbutton,1,1","inputmove,16383,32767","inputbutton,1,0"])
+            if reason==0 { pad.keyDown(with:key(53)) }
+            if reason==1 { pad.mouseExited(with:click(-1)) }
+            if reason==2 { pad.mouseDragged(with:click(-1)) }
+            if reason==3 { NotificationCenter.default.post(name:NSWindow.didResignKeyNotification,object:w) }
+            pad.keyDown(with:key(0))
+            pad.mouseExited(with:click(-1))
+            precondition(commands.count==6 && commands.last=="inputleave,0,0" && releases==reason+1)
+        }
+        pad.stop()
+        precondition(releases==4 && !commands.contains("endInput"))
+        pad.bind("text",claim:{true},release:{}){commands.append($0+$1)}
+        pad.mouseDown(with:click(200))
+        commands=[]
+        pad.insertText("中🙂",replacementRange:NSRange(location:NSNotFound,length:0))
+        precondition(commands==["inputunicode,20013,0","inputunicode,128578,0"])
+        commands=[]
+        precondition(pad.performKeyEquivalent(with:commandEvent(.keyDown,9)))
+        precondition(commands==["inputkey,17,1","inputkey,86,1","inputkey,86,0","inputkey,17,0"])
+        for (code,key) in [(8,67),(9,86),(0,65),(7,88),(6,90),(16,89),(3,70),(1,83)] {
+            commands=[]
+            precondition(pad.performKeyEquivalent(with:commandEvent(.keyDown,UInt16(code))))
+            precondition(commands==["inputkey,17,1","inputkey,\(key),1","inputkey,\(key),0","inputkey,17,0"])
+        }
+        let none=NSRange(location:NSNotFound,length:0)
+        func compose(){
+            pad.setMarkedText("zhong",selectedRange:NSRange(location:5,length:0),replacementRange:none)
+            precondition(pad.hasMarkedText() && !commands.contains("inputunicode,122,0"))
+        }
+        commands=[]
+        compose()
+        precondition(pad.performKeyEquivalent(with:commandEvent(.keyDown,9)))
+        pad.keyDown(with:key(53))
+        precondition(!pad.hasMarkedText() && commands.isEmpty && pad.string.isEmpty)
+        compose()
+        pad.insertText(NSAttributedString(string:"中"),replacementRange:none)
+        precondition(commands==["inputunicode,20013,0"] && !pad.hasMarkedText())
+        compose()
+        NotificationCenter.default.post(name:NSWindow.didResignKeyNotification,object:w)
+        pad.insertText("迟",replacementRange:none)
+        precondition(commands==["inputunicode,20013,0","inputleave,0,0"] && !pad.hasMarkedText())
+        commands=[]
+        pad.syntheticSecureInput=true
+        pad.mouseDown(with:click(200))
+        precondition(commands.isEmpty)
+        pad.syntheticSecureInput=false
+        pad.mouseDown(with:click(200))
+        pad.syntheticSecureInput=true
+        pad.keyDown(with:key(0))
+        precondition(commands.last=="inputleave,0,0" && !commands.contains("inputkey,65,1"))
+        pad.stop()
+        print("PASS all eight picture chords, IME commit, Esc, focus loss, late text and protected input")
+        print("PASS picture Unicode and Ctrl+V without changing ordinary Win+V")
+        print("PASS shared picture first click, Esc, exit, drag, focus loss and re-entry")
         w.close()
         print("PASS AppKit control pad gating, coordinates, Esc, drag outside and focus loss")
     }
@@ -75,6 +211,40 @@ final class SyntheticWindow: NSWindow {
     @MainActor static func main() throws {
         let app = NSApplication.shared
         app.setActivationPolicy(.accessory)
+        do {
+            let center=NotificationCenter()
+            var running=true,changes=[Bool]()
+            var monitor:KeyboardAvailability?=KeyboardAvailability(center:center,interval:0.04,
+                probe:{running},changed:{changes.append($0)})
+            precondition(monitor?.occupied==true && changes.isEmpty)
+            center.post(name:NSWorkspace.didTerminateApplicationNotification,object:nil)
+            precondition(changes.isEmpty)
+            running=false
+            RunLoop.main.run(until:Date().addingTimeInterval(0.22))
+            precondition(changes==[false])
+            running=true
+            center.post(name:NSWorkspace.didLaunchApplicationNotification,object:nil)
+            running=false
+            center.post(name:NSWorkspace.didTerminateApplicationNotification,object:nil)
+            center.post(name:NSWorkspace.didTerminateApplicationNotification,object:nil)
+            precondition(changes==[false,true,false])
+            monitor=nil
+            running=true
+            center.post(name:NSWorkspace.didLaunchApplicationNotification,object:nil)
+            precondition(changes==[false,true,false])
+            print("PASS external keyboard startup, delayed exit, missing bundle metadata and observer teardown")
+        }
+        var timing=FrameTiming()
+        precondition(timing.fps==nil && timing.p95==nil)
+        timing.record(0)
+        timing.record(-1)
+        for i in 1...19 {timing.record(Double(i)*0.04)}
+        timing.record(1.0)
+        precondition(timing.count==21 && timing.fps==20 && abs(timing.p95!-40)<0.001 && abs(timing.longest!-240)<0.001)
+        for i in 1...300 {timing.record(1+Double(i)*0.05)}
+        precondition(timing.count==300)
+        print("PASS bounded decode interval samples, percentile rank, stalls and FPS")
+        try recoveryTrial()
         inputTrial()
         let tmp=FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at:tmp,withIntermediateDirectories:true)
@@ -690,7 +860,7 @@ final class SyntheticWindow: NSWindow {
                 data.Handoff=nil
                 data.Edge="shared"
                 data.InputAvailable=false
-                precondition(data.summary.contains("对方键鼠"))
+                precondition(data.summary.contains(data.deviceTitle+" 的键鼠"))
             }
             if page==15 { store.data=data }
             let view = NSHostingView(rootView: Home(store:store, d:data, showPreferencesInitially:page==13 || page==14).background(Color(nsColor:.windowBackgroundColor)).environment(\.colorScheme,dark ? .dark : .light))
@@ -744,6 +914,14 @@ final class SyntheticWindow: NSWindow {
         canvas.cacheDisplay(in:canvas.bounds,to:preview)
         try preview.representation(using:.png,properties:[:])!.write(to:URL(fileURLWithPath:"build/picture-test.png"))
         print("PASS synthetic picture canvas and per-session decoder isolation")
+        store.data?.Picture=nil
+        store.data?.ScreenMenu=[ScreenItem(Title:"使用 Windows 双屏",Key:"1",Kind:"dual"),ScreenItem(Title:"横屏画中画",Key:"2",Kind:"wide"),ScreenItem(Title:"查看屏幕 1",Key:"3",Kind:"watch")]
+        store.data?.Hardware=DisplaySession(Token:"",Mode:"",Phase:"idle",Note:"")
+        let render=ImageRenderer(content:QuickPanel(store:store).background(Color(nsColor:.windowBackgroundColor)))
+        render.scale=2
+        let png=NSBitmapImageRep(cgImage:render.cgImage!)
+        try png.representation(using:.png,properties:[:])!.write(to:URL(fileURLWithPath:"build/quick-panel.png"))
+        print("PASS synthetic Mac quick panel")
         window.close()
     }
 }

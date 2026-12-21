@@ -6,13 +6,17 @@ struct Peer: Decodable {
     let Grants: [String]
     var Placement = ""
     var AutoInput = false
-    var AutoReverse:Bool?, PadTrusted:Bool?
+    var AutoReverse:Bool?, PadTrusted:Bool?, SendFilesTrusted:Bool?
     var Sync:[String] = []
     var LastDesk:DesktopMap?
     var title: String { Alias.isEmpty ? Name : Alias }
 }
 struct Candidate: Decodable { let Name, Address: String }
+struct ScreenItem: Decodable { let Title, Key:String; var Kind:String? }
 struct StateData: Decodable {
+    var PeerVersion:String?, PictureAllowed:Bool?, ViewOnly:Bool?, PeerViewOnly:Bool?, Switching:Bool?
+    func item(_ kind:String)->ScreenItem? { ScreenMenu?.first{$0.Kind==kind && !$0.Key.isEmpty} }
+    var ScreenMenu:[ScreenItem]?
     let Name, Id: String
     let Addresses: [String]
     let Status, Online: String
@@ -39,6 +43,9 @@ struct StateData: Decodable {
     var CanFiles:Bool?, TransferFile:FileStatus?, FileMessage:String?
     var Scenes:[LocalScene]?, Review:ScenePlan?, SceneNotice:String?
     var Handoff:HandoffData?
+    var Hardware:DisplaySession?
+    var Recovery:String?
+    var ExternalInput:Bool?
     var CanPicture:Bool?, Picture:PictureState?, PictureControl:Bool?
     var Board:DesktopMap?
     var Monitors:[MonitorRect] = []
@@ -52,6 +59,11 @@ struct StateData: Decodable {
     var receiverFailure:String { Shared==true ? "captureLost":"stopMac" }
     var macRequest:String { ReverseRequest ?? "" }
     var macToken:String { ReverseToken ?? "" }
+    var deviceTitle:String {
+        guard let peer=Peers.first(where:{$0.Id==(Online.isEmpty ? Selected:Online)}) else { return "另一台电脑" }
+        let duplicate=peer.title==Name || Peers.contains(where:{$0.Id != peer.Id && $0.title==peer.title})
+        return duplicate ? peer.title+" · "+peer.Id.prefix(6) : peer.title
+    }
     var clipboardStatus: String {
         if Wanted.isEmpty { return "两端开启后，同步新复制的内容。" }
         if Sharing.isEmpty { return "等待另一台电脑开启同步" }
@@ -59,17 +71,56 @@ struct StateData: Decodable {
             let send = Sharing["发送" + kind] != nil, receive = Sharing["接收" + kind] != nil
             return send && receive ? "双向同步" + kind : send ? "发送" + kind : receive ? "接收" + kind : nil
         }.joined(separator:"、")
-        return active + (Sharing.count < Wanted.count ? " · 其余项目等待对方开启" : "")
+        return active + (Sharing.count < Wanted.count ? " · 其余项目等待另一台电脑开启" : "")
     }
     var summary: String {
-        guard let p = Peers.first(where: { $0.Id == Online }) else { return "未连接 · 暂无共享" }
+        guard Peers.contains(where: { $0.Id == Online }) else { return "未连接 · 暂无共享" }
         var items = Wanted.isEmpty ? [] : [clipboardStatus]
         if TransferFile != nil { items.append("文件传输") }
         if let Picture { items.append(Picture.Live ? "画中画" : "等待共享屏幕") }
-        if Shared==true { items.append(OnMac==true ? "正在使用对方键鼠" : Across==true ? "正在使用本机键鼠" : "键鼠共享就绪") }
+        if Shared==true { items.append(OnMac==true ? "正在使用 \(deviceTitle) 的键鼠" : Across==true ? "正在使用本机键鼠" : "键鼠共享就绪") }
         else if !macRequest.isEmpty { items.append(macToken.isEmpty ? "控制请求待确认" : MacEdge==true && OnMac != true ? "Windows 跨屏已就绪" : "Windows 正在控制 Mac") }
         if Shared != true && InputWanted { items.append(InputSession.isEmpty ? "等待键鼠" : Edge.isEmpty ? "键鼠控制区已就绪" : "边缘跨屏已开启") }
-        return p.title + " · 已连接 · " + (items.isEmpty ? "暂无共享" : items.joined(separator:"、"))
+        return deviceTitle + " · 已连接 · " + (items.isEmpty ? "暂无共享" : items.joined(separator:"、"))
+    }
+}
+
+// A termination notification may carry an application without a bundle URL.
+// Reconcile with the current process list, including missed or delayed events.
+final class KeyboardAvailability {
+    private let probe:()->Bool
+    private let changed:(Bool)->Void
+    private var timer:Timer?
+    private var observers=[NSObjectProtocol]()
+    private let center:NotificationCenter
+    private(set) var occupied:Bool
+
+    init(center:NotificationCenter=NSWorkspace.shared.notificationCenter,
+         interval:TimeInterval=1,probe:@escaping ()->Bool={EdgeControl.deskflow},
+         changed:@escaping (Bool)->Void){
+        self.center=center
+        self.probe=probe
+        self.changed=changed
+        occupied=probe()
+        for event in [NSWorkspace.didLaunchApplicationNotification,NSWorkspace.didTerminateApplicationNotification] {
+            observers.append(center.addObserver(forName:event,object:nil,queue:.main){[weak self] _ in
+                self?.refresh()
+            })
+        }
+        let timer=Timer(timeInterval:interval,repeats:true){[weak self] _ in self?.refresh()}
+        timer.tolerance=interval*0.15
+        self.timer=timer
+        RunLoop.main.add(timer,forMode:.common)
+    }
+    func refresh(){
+        let active=probe()
+        guard active != occupied else { return }
+        occupied=active
+        changed(active)
+    }
+    deinit {
+        timer?.invalidate()
+        for observer in observers {center.removeObserver(observer)}
     }
 }
 
@@ -78,8 +129,29 @@ final class Store: ObservableObject {
     @Published var error = false
     @Published var edgeNotice = ""
     private let edgeControl = EdgeControl()
+    func claimPicture(_ id:String)->Bool {
+        guard let d=data,d.Shared==true,d.OnMac != true,let p=d.Picture,p.Live,
+              d.InputSession+p.Token==id else { return false }
+        return edgeControl.claimPicture(id)
+    }
+    func releasePicture(_ id:String) { edgeControl.releasePicture(id) }
     private let receiver = MacReceiver()
     let viewer = PictureViewer()
+    let hardware = DisplayController()
+    let shortcuts = ScreenKeys()
+    var showHome:(()->Void)?
+    @Published var shortcutNotice=""
+    private var pauses=Set<String>()
+    private var keyboardAvailability:KeyboardAvailability?
+    private var otherKeyboard:Bool { keyboardAvailability?.occupied == true }
+    private func keyboardChanged(_ occupied:Bool){
+        if occupied {receiver.stop();edgeControl.stop()}
+        else if edgeNotice.contains("Deskflow") {edgeNotice=""}
+        send("externalInput",occupied ? "on":"off")
+    }
+    var paused:Bool { !pauses.isEmpty }
+    @Published var displayNotice=""
+    @Published var rebuilding=false
     private let bridge = PasteboardBridge()
     private let writes = DispatchQueue(label:"DualDesk.pipe")
     private var observers: [NSObjectProtocol] = []
@@ -92,22 +164,42 @@ final class Store: ObservableObject {
             self.send(d.receiverFailure,request,d.Online,d.Shared==true ? Data([reason.rawValue]) : nil)
         }
         observers.append(NotificationCenter.default.addObserver(forName:NSApplication.willTerminateNotification,object:nil,queue:.main) { [weak self] _ in
+            self?.shortcuts.stop()
+            self?.hardware.shutdown()
             self?.receiver.stop()
         })
         edgeControl.send = { [weak self] in self?.write($0,$1,$2,nil) }
         edgeControl.report = { [weak self] message in
-            DispatchQueue.main.async { self?.edgeNotice = message }
+            DispatchQueue.main.async {
+                guard let self else {return}
+                if message.contains("Deskflow") {
+                    self.keyboardAvailability?.refresh()
+                    if self.otherKeyboard {return}
+                }
+                self.edgeNotice=message
+            }
         }
         observers.append(NotificationCenter.default.addObserver(forName:NSApplication.didChangeScreenParametersNotification,object:nil,queue:.main) { [weak self] _ in
             self?.updateScreens()
+            if let self { self.hardware.detect(self) }
         })
         bridge.publish = { [weak self] direction, session, bytes in
             self?.send(bytes == nil ? "skip" : "copy", direction, session, bytes)
         }
         func observe(_ center:NotificationCenter,_ name:Notification.Name,_ reason:String,_ pause:Bool) {
             observers.append(center.addObserver(forName:name,object:nil,queue:.main) { [weak self] _ in
+                if !pause {self?.keyboardAvailability?.refresh()}
                 self?.send(pause ? "suspend":"resume",reason)
-                if !pause { self?.updateScreens() }
+                if !pause,let self,!self.paused {
+                    self.updateScreens()
+                    self.hardware.detect(self,force:true)
+                    // The first wake notification can precede the final desktop layout.
+                    DispatchQueue.main.asyncAfter(deadline:.now()+1.5) { [weak self] in
+                        guard let self,!self.paused else {return}
+                        self.updateScreens()
+                        self.hardware.detect(self,force:true)
+                    }
+                }
             })
         }
         let workspace=NSWorkspace.shared.notificationCenter
@@ -121,10 +213,18 @@ final class Store: ObservableObject {
         observe(DistributedNotificationCenter.default(),.init("com.apple.screenIsUnlocked"),"lock",false)
         helper.executableURL = trial ?? Bundle.main.bundleURL.appendingPathComponent("Contents/Helpers/DeskLink")
         if trial != nil { helper.arguments = ["--trial"] }
+        else {
+            let session=CGSessionCopyCurrentDictionary() as? [String:Any]
+            if session?["CGSSessionScreenIsLocked"] as? Bool == true {pauses.insert("lock")}
+            if session?["kCGSSessionOnConsoleKey"] as? Bool == false {pauses.insert("session")}
+            if CGDisplayIsAsleep(CGMainDisplayID()) != 0 {pauses.insert("screens")}
+            keyboardAvailability=KeyboardAvailability { [weak self] active in self?.keyboardChanged(active) }
+            helper.arguments=pauses.sorted()+(otherKeyboard ? ["deskflow"]:[])
+        }
         helper.standardInput = input
         helper.standardOutput = output
         do { try helper.run() } catch { self.error = true; return }
-        if trial==nil { updateScreens() }
+        if trial==nil { updateScreens(); hardware.detect(self); shortcuts.start(self) }
         DispatchQueue.global().async { [self] in
             var buffer = Data()
             var video = PictureDecoder()
@@ -142,7 +242,7 @@ final class Store: ObservableObject {
                         DispatchQueue.main.async {
                             self.bridge.update(state.Sharing)
                             if state.Flash != (self.data?.Flash ?? 0) { identifyMac(state.Monitors) }
-                            if !state.macToken.isEmpty, state.macToken != self.data?.macToken,
+                            if !self.otherKeyboard,!state.macToken.isEmpty, state.macToken != self.data?.macToken,
                                let peer=state.Peers.first(where:{$0.Id==state.Online}),
                                peer.Grants.contains("接收键鼠输入"),
                                (state.MacEdge==true ? peer.AutoReverse : peer.PadTrusted)==true {
@@ -155,7 +255,9 @@ final class Store: ObservableObject {
                                 }
                             }
                             self.data = state
+                            self.hardware.update(state,self)
                             self.viewer.update(state,self)
+                            guard !self.otherKeyboard else {return}
                             self.receiver.update(state.macRequest,state.macToken,panels:state.MacEdge==true ? state.Board?.local : nil, samePlatform:state.SamePlatform==true)
                             self.edgeControl.update(state)
                         }
@@ -169,7 +271,7 @@ final class Store: ObservableObject {
                     scan=buffer.startIndex
                 }
             }
-            DispatchQueue.main.async { self.receiver.stop(); self.edgeControl.stop(); self.bridge.update([:]); self.error = true; self.data = nil; self.viewer.close() }
+            DispatchQueue.main.async { self.receiver.stop(); self.edgeControl.stop(); self.bridge.update([:]); self.hardware.shutdown(); self.error = true; self.data = nil; self.viewer.close() }
         }
     }
     func updateScreens() {
@@ -178,6 +280,8 @@ final class Store: ObservableObject {
         }
     }
     func send(_ action: String, _ value: String = "", _ id: String = "", _ bytes: Data? = nil) {
+        if action=="suspend" { pauses.insert(value);hardware.invalidate() }
+        if action=="resume" { pauses.remove(value) }
         if action=="allowMac" || action=="trustMac" {
             guard !value.isEmpty, value==data?.macRequest, id==data?.Online else { return }
             if let warning=EdgeControl.permissionProblem(prompt:true) { edgeNotice=warning; return }
@@ -214,6 +318,10 @@ final class Store: ObservableObject {
 
 #if !TRIAL
 @main struct DevicesApp: App {
+    init(){
+        if CommandLine.arguments.contains("--guard") { runModeGuard() }
+        if CommandLine.arguments.contains("--inspect") { ScreenReport.inspect() }
+        if ["--park","--rebuild"].contains(CommandLine.arguments.dropFirst().first ?? "") { OutputLease.helper() } }
     @StateObject var store = Store()
     @Environment(\.openWindow) var openWindow
     var body: some Scene {
@@ -226,27 +334,13 @@ final class Store: ObservableObject {
                         description: Text("请检查是否重复启动、端口被占用或无法读取本机配置。"))
                 } else { ProgressView("正在启动设备服务") }
             }.frame(minWidth: 850, minHeight: 610)
+            .onAppear { [openWindow] in store.showHome={openWindow(id:"home");NSApp.activate(ignoringOtherApps:true)} }
         }.defaultSize(width: 1030, height: 740).windowToolbarStyle(.unified)
         MenuBarExtra {
-            Text(store.data?.summary ?? "设备服务未就绪")
-            Button("打开设备中心") { openWindow(id:"home"); NSApp.activate(ignoringOtherApps:true) }
-            if let d=store.data,let p=d.Picture {
-                Button("停止画中画") { store.send("closePicture",p.Token,d.Online) }
-            }
-            if let d=store.data,let f=d.TransferFile {
-                Button("取消文件传输") { store.send("cancelFile",f.Token,d.Online) }
-            }
-            Button("停止键鼠") { store.send("endInput") }
-            Button("停止剪贴板") { store.send("pauseClipboard") }
-            Button("停止并断开") { store.send("stop") }
-            Divider()
-            if let version = Bundle.main.object(forInfoDictionaryKey: "DualDeskVersion") as? String {
-                Text("DualDesk \(version)")
-            }
-            Button("退出 DualDesk") { NSApp.terminate(nil) }.keyboardShortcut("q")
+            QuickPanel(store:store)
         } label: {
-            Image(nsImage: BrandIcon.menuBar).accessibilityLabel("DualDesk")
-        }
+            Label("DualDesk",systemImage:"rectangle.on.rectangle")
+        }.menuBarExtraStyle(.window)
     }
 }
 
@@ -319,6 +413,10 @@ struct Home: View {
                             Button("断开连接") { store.send("stop") }.buttonStyle(.borderless).foregroundStyle(.secondary)
                         }
                     }
+                    if let h=d.Hardware {
+                        HardwarePanel(store:store,d:d,h:h)
+                    }
+                    if !store.displayNotice.isEmpty { Text(store.displayNotice).font(.callout) }
                     if !d.macRequest.isEmpty && d.macToken.isEmpty {
                         VStack(alignment:.leading,spacing:8) {
                             Text(d.MacEdge==true ? "允许这台电脑跨屏控制 Mac？" : "允许这台电脑通过控制区操作 Mac？").font(.headline)
@@ -390,7 +488,7 @@ struct Home: View {
         } else {
             Text("本机地址  " + d.Addresses.joined(separator:"  ")).textSelection(.enabled)
             Text("附近的电脑").font(.title3.bold())
-            if d.Candidates.isEmpty { Text("还没发现设备。请在对方电脑上也打开添加页。").foregroundStyle(.secondary) }
+            if d.Candidates.isEmpty { Text("还没发现设备。请在另一台电脑上也打开添加页。").foregroundStyle(.secondary) }
             if !d.Candidates.isEmpty {
                 ForEach(d.Candidates,id:\.Address) { candidate in
                     HStack {
@@ -405,7 +503,7 @@ struct Home: View {
                 }
             }
             DisclosureGroup("手动连接") {
-                HStack { TextField("对端 IPv4 地址",text:$fields.address)
+                HStack { TextField("另一台电脑 IPv4 地址",text:$fields.address)
                     Button("发起配对") { store.send("pair",fields.address) }
                 }.padding(.top,8)
             }
@@ -432,9 +530,9 @@ struct Home: View {
                 }
             }
             if !d.InputWanted {
-                Text("拖动设备或点击方位，位置自动保存。共享前请退出 Deskflow。").foregroundStyle(.secondary)
+                Text("拖动设备或点击方位，位置自动保存。使用 Deskflow 时，DualDesk 暂停键鼠共享。").foregroundStyle(.secondary)
             } else if waiting {
-                Text(d.InputRequests ? "请在 Windows 上同意本次键鼠请求。" : "请在旧版 Windows 上开启键鼠共享。")
+                Text(d.InputRequests ? "首次使用请在 Windows 上允许键鼠控制。" : "请在旧版 Windows 上开启键鼠共享。")
             }
             if !d.InputWanted || side != nil {
                 DeviceLayout(local:d.Name,remote:p.title,placement:placement,locked:d.InputWanted) { side,_ in
@@ -454,7 +552,7 @@ struct Home: View {
                 Text("两种方式都能控制整个 Windows 桌面。窗口控制区无需配置布局。").font(.caption).foregroundStyle(.secondary)
             }
             if !d.InputSession.isEmpty && d.Edge.isEmpty {
-                Text("请看对方屏幕操作，控制区对应整个 Windows 桌面。移出或按 Esc 停止。")
+                Text("请看 Windows 屏幕操作，控制区对应整个 Windows 桌面。移出或按 Esc 停止。")
                 InputPad(store:store,session:d.InputSession,extended:d.ExtendedInput,windowsKey:d.WindowsKey).frame(height:200)
             }
             if d.InputWanted {
@@ -507,7 +605,7 @@ struct Home: View {
             SharingControls(store:store,d:d,p:p)
             if d.SamePlatform != true { PicturePicker(store:store,d:d) }
             if d.CanFiles==true { FilePanel(store:store,d:d,peer:p) }
-            if let h=d.Handoff { HandoffPanel(store:store,d:d,h:h) }
+            if let h=d.Handoff,(d.Hardware?.Token ?? "").isEmpty { HandoffPanel(store:store,d:d,h:h) }
             ScenePanel(store:store,d:d).id(p.Id)
         }
         if d.Online != p.Id {
@@ -581,12 +679,12 @@ struct Home: View {
                 }
                 ForEach(p.Grants.filter{ $0.hasSuffix("文本") || $0.hasSuffix("图片") },id:\.self) { grant in
                     let on=d.Wanted.contains(grant)
-                    Button((on ? "停止":"临时开启")+grant) { store.send(on ? "pause":"share",grant,p.Id) }
+                    Button((on ? "停止":"开启")+grant) { store.send(on ? "pause":"rememberDirection",grant,p.Id) }
                 }
             }
-            Text("发送至 \(p.title) 或接收该设备的数据。勾选后还需开始共享。打开控制区会同时允许本机发送键鼠输入。取消勾选即撤权。取消接收键鼠也会撤销已记住的控制区权限。").foregroundStyle(.secondary)
+            Text("发送至 \(p.title) 或接收该设备的数据。勾选后还需开始共享。打开控制区会同时允许本机发送键鼠输入。取消勾选即撤权。取消接收键鼠会清除控制区许可。取消接收文件会清除目录，取消接收显示交接或发送屏幕画面会清除相应记忆。").foregroundStyle(.secondary)
             Grid(alignment:.leading,horizontalSpacing:30,verticalSpacing:12) {
-                ForEach(d.Features.filter{["文本","图片","键鼠输入","屏幕画面","文件"].contains($0)},id:\.self) { feature in
+                ForEach(d.Features.filter{["文本","图片","键鼠输入","屏幕画面","文件","显示交接"].contains($0)},id:\.self) { feature in
                     GridRow {
                         Text(feature).frame(minWidth:120,alignment:.leading)
                         ForEach(feature=="屏幕画面" ? ["接收"] : ["发送","接收"],id:\.self) { direction in
@@ -597,7 +695,7 @@ struct Home: View {
                 }
             }
             if d.Online == p.Id && !p.Grants.isEmpty {
-                Menu("核对双方权限（仅检查）") {
+                Menu("核对两台电脑的权限（仅检查）") {
                     ForEach(p.Grants,id:\.self) { grant in
                         Button(grant) { store.send("check",grant,p.Id) }
                     }

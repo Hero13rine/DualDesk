@@ -17,7 +17,7 @@ public sealed partial class Link
     public event Action<PictureFrame>? Frame;
     Picture? picture;
     bool canPicture, awaitingDisplay, pictureControl;
-    string rejected = "";
+    string rejected = "", closingCamera="";
     long pictureSince;
     CancellationTokenSource? recording;
     byte[]? readyFrame;
@@ -32,11 +32,18 @@ public sealed partial class Link
 
     void EndPicture()
     {
+        if(picture!=null){
+            if(recording!=null) closingCamera=picture.Token;
+            else stoppedPicture=picture.Token;
+            dirty=true;
+        }
         if (picture!=null && role=="R1") rejected=picture.Token;
-        if (pictureControl) EndInput();
+        ReleasePictureInput();
         recording?.Cancel();
         recording=null;
+        bool leased=picture!=null && display is {Mode:"wide",Phase:"active" or "ready"};
         picture=null;
+        if(leased) FinishDisplay();
         fastPictureRound=false;
         awaitingDisplay=false;
         assembling=null;
@@ -44,22 +51,30 @@ public sealed partial class Link
         readyFrame=null;
     }
 
+    bool ScreenAllowed(MonitorRect screen) => Current.Grants?.Contains("发送屏幕画面")==true &&
+        (Current.TrustedScreens?.Contains(screen.Key)==true ||
+         // Only the verified right-hand extension during this hardware session.
+         display is {Mode:"wide",Phase:"ready" or "active"} && Current.TrustedModes?.Contains(ModeScope(display))==true &&
+         Current.Grants.Contains("接收显示交接") && monitors.Length==2 &&
+         Extension(display.Plan,monitors)==screen);
+
     void PictureCommand(Command cmd)
     {
-        if (!canPicture || online=="") return;
+        if (recovery!="" || !canPicture || online=="") return;
         if (cmd.Action=="watch" && role=="S1" && cmd.Id==online && picture==null &&
             desk?.Target.SingleOrDefault(m=>m.Key==cmd.Value) is {} screen)
         {
             Grant(Current,["接收屏幕画面"]);
             picture=new(Guid.NewGuid().ToString("N"),screen,false);
             pictureSince=Now;
-            status="等待 Windows 确认画中画";
+            status="正在连接 Windows 画面";
         }
         else if (picture!=null && cmd.Value==picture.Token && cmd.Id==online)
         {
             if (cmd.Action=="showScreen" && role=="R1" && !picture.Live)
             {
-                Grant(Current,["发送屏幕画面"]);
+                if(!ScreenAllowed(picture.Screen))
+                    Remember(Current with {TrustedScreens=(Current.TrustedScreens ?? []).Union([picture.Screen.Key]).ToArray()},"发送屏幕画面");
                 picture=picture with { Live=true };
                 status="正在共享所选屏幕";
                 recording=new();
@@ -115,7 +130,16 @@ public sealed partial class Link
                 Publish();
             }
         }
-        finally { cancel.Dispose(); }
+        finally {
+            cancel.Dispose();
+            lock(gate) if(closingCamera==source.Token){
+                closingCamera="";
+                stoppedPicture=source.Token;
+                dirty=true;
+                CheckSwitch();
+                Publish();
+            }
+        }
     }
 
     internal static int CaptureDelay(long elapsed,bool idle) =>
@@ -204,18 +228,20 @@ public sealed partial class Link
                 if (picture!=null && (picture.Token!=other.Token || picture.Screen.Key!=other.Key))
                 {
                     EndPicture();
-                    status="对端已关闭画中画";
+                    status="另一台电脑已关闭画中画";
                     Publish();
                 }
                 if (other.Token=="") rejected="";
                 else if (picture==null && other.Token!=rejected)
                 {
                     rejected="";
-                    if (desk?.Target.SingleOrDefault(m=>m.Key==other.Key) is {} screen && !other.Live)
+                    if (!(viewOnly && remoteScreen?.Scoped!=true) &&
+                        desk?.Target.SingleOrDefault(m=>m.Key==other.Key) is {} screen && !other.Live)
                     {
                         picture=new(other.Token,screen,false);
                         pictureSince=Now;
                         status="收到画中画请求";
+                        if(ScreenAllowed(screen)) PictureCommand(new("showScreen",other.Token,online));
                         Publish();
                     }
                     else rejected=other.Token;
@@ -226,7 +252,7 @@ public sealed partial class Link
                 if (other.Key!=picture.Screen.Key || picture.Live && !other.Live)
                 {
                     EndPicture();
-                    status="对端已拒绝或停止共享屏幕";
+                    status="另一台电脑已拒绝或停止共享屏幕";
                     Publish();
                 }
                 else if (other.Live)

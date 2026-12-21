@@ -36,7 +36,7 @@ sealed partial class Dashboard
                 grid.Children.Add(cell);
                 return field;
             }
-            var main=Choice("主力机",["未指定","本机","对方"]);
+            var main=Choice("主力机",["未指定","本机",s.DeviceTitle()]);
             var keys=Choice("键鼠",modes);
             var text=Choice("文本",modes);
             var images=Choice("图片",modes);
@@ -46,12 +46,12 @@ sealed partial class Dashboard
             string id="";
             string Value(ComboBox box)=>(string)box.SelectedItem;
             var save=ActionButton("保存新场景",()=>Send("saveScene",JsonSerializer.Serialize(new Scene(id,name.Text,
-                Value(main),Value(keys),Value(text),Value(images),Value(audio),Value(files),Value(windows)))));
+                main.SelectedIndex==2?"另一台电脑":Value(main),Value(keys),Value(text),Value(images),Value(audio),Value(files),Value(windows)))));
             void Edit(Scene item)
             {
                 id=item.Id;
                 name.Text=item.Name;
-                main.SelectedItem=item.Main;
+                main.SelectedIndex=item.Main=="另一台电脑" ? 2 : item.Main=="本机" ? 1 : 0;
                 keys.SelectedItem=item.Keys;
                 text.SelectedItem=item.Text;
                 images.SelectedItem=item.Images;

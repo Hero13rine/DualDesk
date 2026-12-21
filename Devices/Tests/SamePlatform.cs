@@ -50,6 +50,7 @@ static class SamePlatform
         foreach(var node in nodes)
             node.Run(new("yes",mac && node==follower ? "left" : "",node.View().Ticket));
         await Wait(()=>Both(s=>s.Modern),"connected");
+        if(!Both(s=>s.DeviceTitle().Contains(s.Online[..6]))) throw new Exception("ambiguous device label");
         foreach(var node in nodes) node.Run(new("remember","全部",node.View().Online));
         await Wait(()=>Both(s=>s.Sharing.Count==4),"clipboard");
         if(!Both(s=>!s.CanPicture && !s.InputAvailable && !s.ReverseAvailable && !s.Shared &&

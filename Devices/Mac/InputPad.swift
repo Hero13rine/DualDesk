@@ -1,7 +1,8 @@
 import SwiftUI
 import AppKit
+import Carbon
 
-// Both capture paths use the same mapping, fixed for the entire input session.
+// Control pads and edges use physical modifiers. Picture text uses the input method.
 struct ShortcutMapping {
     var windowsKey = false
     func states(_ flags:CGEventFlags) -> [(Int,Bool)] {
@@ -16,22 +17,68 @@ struct InputPad: NSViewRepresentable {
     let extended: Bool
     let windowsKey: Bool
     var pictureArea:CGRect? = nil
-    func makeNSView(context: Context) -> ControlSurface { ControlSurface() }
-    func updateNSView(_ view: ControlSurface, context: Context) {
+    var sharedPicture:String? = nil
+    var panEnabled=false
+    func makeNSView(context: Context) -> ControlSurface { makeSurface() }
+    func makeSurface() -> ControlSurface {
+        let v=ControlSurface(frame:.zero)
+        v.isVerticallyResizable=false
+        v.isHorizontallyResizable=false
+        v.minSize = .zero
+        v.maxSize=NSSize(width:32768,height:32768)
+        v.isRichText=false
+        v.drawsBackground=false
+        v.insertionPointColor = .clear
+        v.isAutomaticQuoteSubstitutionEnabled=false
+        v.isAutomaticDashSubstitutionEnabled=false
+        v.isAutomaticTextReplacementEnabled=false
+        v.isContinuousSpellCheckingEnabled=false
+        v.allowsUndo=false
+        return v
+    }
+    func sizeThatFits(_ proposal:ProposedViewSize,nsView:ControlSurface,context:Context)->CGSize? {
+        guard let w=proposal.width,let h=proposal.height,w.isFinite,h.isFinite else {return nil}
+        return CGSize(width:w,height:h)
+    }
+    func updateNSView(_ view: ControlSurface, context: Context) { configure(view) }
+    func configure(_ view:ControlSurface){
+        view.panEnabled=panEnabled
         view.pictureArea = pictureArea
+        if session.isEmpty {view.stop();return}
         view.extended = extended
         view.mapping = ShortcutMapping(windowsKey:windowsKey)
-        view.bind(session) { store.send($0, $1, session) }
+        if let picture=sharedPicture {
+            let id=session+picture
+            view.bind(id, claim:{ [weak store] in store?.claimPicture(id)==true },
+                      release:{ [weak store] in store?.releasePicture(id) }) { [weak store] _,value in
+                store?.send("pictureInput",value,id)
+            }
+        } else {
+            view.bind(session) { store.send($0, $1, session) }
+        }
     }
     static func dismantleNSView(_ view: ControlSurface, coordinator: ()) { view.stop() }
 }
 
-final class ControlSurface: NSView {
+final class ControlSurface: NSTextView {
+    var panEnabled=false
+    private var panOrigin:CGPoint?
+    override func resetCursorRects(){addCursorRect(bounds,cursor:.arrow)}
     var pictureArea:CGRect?
     private var token = ""
     private var output: ((String,String)->Void)?
     private var timer: Timer?
+    #if TRIAL
+    var syntheticSecureInput:Bool?
+    private var secureInput:Bool {syntheticSecureInput ?? IsSecureEventInputEnabled()}
+    #else
+    private var secureInput:Bool {IsSecureEventInputEnabled()}
+    #endif
     private var armed = false
+    private var claim:(()->Bool)?
+    private var release:(()->Void)?
+    override func acceptsFirstMouse(for event:NSEvent?)->Bool { claim != nil }
+    override var needsPanelToBecomeKey:Bool { true }
     private var modifiers = Set<Int>()
     // A modifier can change before key-up. Release only keys forwarded by this session.
     private var forwarded: [UInt16:Int] = [:]
@@ -42,7 +89,7 @@ final class ControlSurface: NSView {
     override var acceptsFirstResponder: Bool { true }
     override var isFlipped: Bool { true }
     override func draw(_ dirtyRect: NSRect) {
-        if pictureArea != nil { return }
+        if pictureArea != nil { if hasMarkedText(){super.draw(dirtyRect)};return }
         NSColor.controlAccentColor.withAlphaComponent(armed ? 0.24 : 0.09).setFill()
         NSBezierPath(roundedRect:bounds,xRadius:10,yRadius:10).fill()
         let text = (armed ? "正在控制 · 移出或按 Esc 停止" : "点击此处接管 · 首次点击仅定位") as NSString
@@ -56,10 +103,12 @@ final class ControlSurface: NSView {
         addTrackingArea(area)
         tracking = area
     }
-    func bind(_ id: String, output: @escaping (String,String)->Void) {
+    func bind(_ id: String, claim:(()->Bool)?=nil, release:(()->Void)?=nil, output: @escaping (String,String)->Void) {
         guard token != id else { return }
         stop()
         token = id
+        self.claim=claim
+        self.release=release
         self.output = output
         timer = Timer.scheduledTimer(withTimeInterval:0.2,repeats:true) { [weak self] _ in
             MainActor.assumeIsolated { self?.pulse() }
@@ -67,21 +116,39 @@ final class ControlSurface: NSView {
         needsDisplay = true
     }
     private func pulse() {
+        if claim != nil && !armed { return }
         if armed {
+            guard !secureInput else { relinquish(); return }
             guard let w = window, w.isKeyWindow, w.firstResponder === self,
-                  visibleRect.contains(convert(w.mouseLocationOutsideOfEventStream,from:nil)) else { stop(); return }
+                  visibleRect.contains(convert(w.mouseLocationOutsideOfEventStream,from:nil)) else { relinquish(); return }
         }
         emit("pulse")
     }
-    func stop() {
-        timer?.invalidate()
-        timer = nil
+    private func relinquish() {
+        if claim==nil { stop(); return }
+        guard armed else { return }
+        emit("leave,0,0")
+        release?()
+        clearHeld()
+    }
+    private func clearHeld() {
         armed = false
+        discardComposition()
+        string=""
         modifiers.removeAll()
         forwarded.removeAll()
         wheel = 0
         horizontal = 0
-        output?("endInput","")
+        needsDisplay = true
+    }
+    func stop() {
+        timer?.invalidate()
+        timer = nil
+        if claim != nil { relinquish() } else { output?("endInput","") }
+        clearHeld()
+        token=""
+        claim=nil
+        release=nil
         output = nil
         needsDisplay = true
     }
@@ -92,36 +159,64 @@ final class ControlSurface: NSView {
             NotificationCenter.default.addObserver(self,selector:#selector(lostFocus),name:NSWindow.didResignKeyNotification,object:window)
         } else { stop() }
     }
-    @objc private func lostFocus() { if armed { stop() } }
+    @objc private func lostFocus() { if armed { relinquish() } }
     override func resignFirstResponder() -> Bool {
-        if armed { stop() }
+        if armed { relinquish() }
         return true
     }
-    override func mouseExited(with event: NSEvent) { if armed { stop() } }
+    override func mouseExited(with event: NSEvent) { if armed { relinquish() } }
     private func emit(_ value:String) { output?("input",value) }
     private func position(_ e:NSEvent) -> Bool {
         guard armed else { return false }
         let p = convert(e.locationInWindow,from:nil)
-        guard window?.isKeyWindow == true, visibleRect.contains(p) else { stop(); return false }
+        guard window?.isKeyWindow == true, window?.firstResponder === self,
+              !secureInput, visibleRect.contains(p) else { relinquish(); return false }
         let a = pictureArea ?? CGRect(x:0,y:0,width:1,height:1)
         let x = min(65535,max(0,Int(65535*(a.minX+a.width*p.x/bounds.width))))
         let y = min(65535,max(0,Int(65535*(a.minY+a.height*p.y/bounds.height))))
         emit("move,\(x),\(y)")
         return true
     }
-    override func mouseDown(with e:NSEvent) {
+    private func press(_ e:NSEvent,button:Int) {
         if !armed {
-            guard output != nil, window?.makeFirstResponder(self) == true else { return }
+            guard !secureInput, output != nil, window?.isKeyWindow==true,
+                  visibleRect.contains(convert(e.locationInWindow,from:nil)),
+                  window?.makeFirstResponder(self) == true else { return }
+            if let claim {
+                guard claim() else { return }
+                emit("enter,0,0")
+            } else if button != 1 { return }
             armed = true
             needsDisplay = true
-            _ = position(e)
-        } else if position(e) { emit("button,1,1") }
+            if claim==nil { _ = position(e); return }
+        }
+        if position(e) { emit("button,\(button),1") }
     }
-    override func mouseUp(with e:NSEvent) { if position(e) { emit("button,1,0") } }
-    override func rightMouseDown(with e:NSEvent) { if position(e) { emit("button,2,1") } }
+    override func mouseDown(with e:NSEvent) {
+        if panEnabled && e.modifierFlags.contains(.option) {
+            if armed {relinquish()}
+            panOrigin=e.locationInWindow
+            return
+        }
+        panOrigin=nil
+        press(e,button:1)
+    }
+    override func mouseUp(with e:NSEvent) { if panOrigin != nil {panOrigin=nil;return}; if position(e) { emit("button,1,0") } }
+    override func rightMouseDown(with e:NSEvent) { press(e,button:2) }
     override func rightMouseUp(with e:NSEvent) { if position(e) { emit("button,2,0") } }
     override func mouseMoved(with e:NSEvent) { _ = position(e) }
-    override func mouseDragged(with e:NSEvent) { _ = position(e) }
+    override func mouseDragged(with e:NSEvent) {
+        guard let start=panOrigin else {_ = position(e);return}
+        let end=e.locationInWindow
+        panOrigin=end
+        guard let scroll=enclosingScrollView else {return}
+        let clip=scroll.contentView
+        var rect=clip.bounds
+        rect.origin.x-=end.x-start.x
+        rect.origin.y+=(clip.isFlipped ? 1:-1)*(end.y-start.y)
+        clip.scroll(to:clip.constrainBoundsRect(rect).origin)
+        scroll.reflectScrolledClipView(clip)
+    }
     override func rightMouseDragged(with e:NSEvent) { _ = position(e) }
     private func extra(_ e:NSEvent,_ down:Bool) {
         if extended, (2...4).contains(e.buttonNumber), position(e) { emit("button,\(e.buttonNumber+1),\(down ? 1 : 0)") }
@@ -157,8 +252,14 @@ final class ControlSurface: NSView {
     static func key(_ code:UInt16, extended:Bool) -> Int? {
         keys[code] ?? (extended ? extraKeys[code] : nil)
     }
+    private var ownsKeyboard:Bool {
+        guard armed else { return false }
+        guard window?.isKeyWindow==true,window?.firstResponder===self,!secureInput else { relinquish();return false }
+        return true
+    }
     override func flagsChanged(with e:NSEvent) {
-        guard armed else { return }
+        guard ownsKeyboard else { return }
+        if pictureArea != nil {return}
         for (key,down) in mapping.states(CGEventFlags(rawValue:UInt64(e.modifierFlags.rawValue))) {
             if down == modifiers.contains(key) { continue }
             if down { modifiers.insert(key) } else { modifiers.remove(key) }
@@ -166,23 +267,81 @@ final class ControlSurface: NSView {
         }
     }
     override func performKeyEquivalent(with e:NSEvent) -> Bool {
-        guard armed, window?.firstResponder === self, e.modifierFlags.contains(.command),
+        guard ownsKeyboard, e.modifierFlags.contains(.command),
               let key = Self.key(e.keyCode,extended:extended) else { return super.performKeyEquivalent(with:e) }
+        if pictureArea != nil {
+            guard !e.modifierFlags.contains(.option),[65,67,86,88,89,90,70,83].contains(key) else {return false}
+            // A composition belongs to the local IME. Never forward editing chords mid-candidate.
+            if !hasMarkedText(){chord(key,e.modifierFlags)}
+            return true
+        }
         guard mapping.windowsKey, forwarded[e.keyCode] == nil else { return true }
         flagsChanged(with:e)
         emit("key,\(key),1")
         emit("key,\(key),0")
         return true
     }
+    private func chord(_ key:Int,_ flags:NSEvent.ModifierFlags){
+        var mods=[Int]()
+        if !flags.intersection([.command,.control]).isEmpty {mods.append(17)}
+        if flags.contains(.shift) {mods.append(16)}
+        for m in mods {emit("key,\(m),1")}
+        emit("key,\(key),1");emit("key,\(key),0")
+        for m in mods.reversed(){emit("key,\(m),0")}
+    }
+    // NSTextView can call insertText while installing or discarding marked text.
+    // Only a top-level commit may leave the Mac.
+    private var editingCandidate=false
+    override func setMarkedText(_ value:Any,selectedRange:NSRange,replacementRange:NSRange){
+        guard pictureArea != nil,ownsKeyboard else {return}
+        let previous=editingCandidate
+        editingCandidate=true
+        defer {editingCandidate=previous}
+        super.setMarkedText(value,selectedRange:selectedRange,replacementRange:replacementRange)
+    }
+    private func discardComposition(){
+        guard hasMarkedText() else {return}
+        let previous=editingCandidate
+        editingCandidate=true
+        defer {editingCandidate=previous}
+        inputContext?.discardMarkedText()
+        unmarkText()
+        string=""
+    }
+    override func insertText(_ value:Any,replacementRange:NSRange){
+        if editingCandidate {super.insertText(value,replacementRange:replacementRange);return}
+        guard pictureArea != nil,ownsKeyboard else {return}
+        let text=(value as? NSAttributedString)?.string ?? (value as? String ?? "")
+        editingCandidate=true
+        if hasMarkedText(){unmarkText()}
+        string=""
+        editingCandidate=false
+        for scalar in text.unicodeScalars where scalar.value>=32 && scalar.value != 127 {
+            emit("unicode,\(scalar.value),0")
+        }
+    }
     override func keyDown(with e:NSEvent) {
-        if e.keyCode == 53 { stop(); return }
-        guard armed, mapping.windowsKey || !e.modifierFlags.contains(.command),
+        if pictureArea != nil && ownsKeyboard {
+            if e.keyCode==53 {
+                if hasMarkedText(){discardComposition()}
+                else {relinquish()}
+                return
+            }
+            if e.modifierFlags.contains(.command){_ = performKeyEquivalent(with:e);return}
+            if !hasMarkedText(),let key=Self.key(e.keyCode,extended:extended),
+               e.modifierFlags.contains(.control) || [8,9,13,33,34,35,36,37,38,39,40,46].contains(key) || (112...123).contains(key) {
+                chord(key,e.modifierFlags)
+            } else {interpretKeyEvents([e])}
+            return
+        }
+        if e.keyCode == 53 { relinquish(); return }
+        guard ownsKeyboard, mapping.windowsKey || !e.modifierFlags.contains(.command),
               let key = Self.key(e.keyCode,extended:extended) else { return }
         forwarded[e.keyCode] = key
         emit("key,\(key),1")
     }
     override func keyUp(with e:NSEvent) {
-        guard armed, let key = forwarded.removeValue(forKey:e.keyCode) else { return }
+        guard ownsKeyboard, let key = forwarded.removeValue(forKey:e.keyCode) else { return }
         emit("key,\(key),0")
     }
 }

@@ -20,7 +20,7 @@ struct ScenePanel:View {
     private func send(_ action:String,_ value:String) { store.send(action,value,d.Online) }
     private func choice(_ name:String,_ binding:Binding<String>,_ values:[String]=["保持","推荐","发送","接收","双向","关闭"]) -> some View {
         Picker(name,selection:binding) {
-            ForEach(values,id:\.self) { Text($0).tag($0) }
+            ForEach(values,id:\.self) { Text($0=="另一台电脑" ? d.deviceTitle : $0).tag($0) }
         }
     }
     var body:some View {
@@ -56,7 +56,7 @@ struct ScenePanel:View {
                     }
                     Divider()
                     TextField("场景名称",text:$editor.draft.Name)
-                    choice("主力机",$editor.draft.Main,["未指定","本机","对方"])
+                    choice("主力机",$editor.draft.Main,["未指定","本机","另一台电脑"])
                     HStack {
                         choice("键鼠",$editor.draft.Keys)
                         choice("文本",$editor.draft.Text)

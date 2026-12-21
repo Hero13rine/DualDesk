@@ -39,6 +39,17 @@ static class RemoteInput
 
     public static bool Escape => GetAsyncKeyState(27) < 0;
 
+    [DllImport("user32.dll")] static extern System.IntPtr GetForegroundWindow();
+    [DllImport("user32.dll")] static extern System.IntPtr MonitorFromWindow(System.IntPtr window,uint flags);
+    [DllImport("user32.dll")] static extern System.IntPtr MonitorFromPoint(System.Drawing.Point point,uint flags);
+    public static bool Focused(MonitorRect screen)
+    {
+        var monitor=MonitorFromPoint(new(screen.X+screen.W/2,screen.Y+screen.H/2),0);
+        var window=GetForegroundWindow();
+        return monitor!=System.IntPtr.Zero && window!=System.IntPtr.Zero && MonitorFromWindow(window,0)==monitor;
+    }
+    [DllImport("user32.dll",EntryPoint="SendInput")]
+    static extern uint SendText(uint count,Input[] items,int size);
     public static bool Send(Stroke s)
     {
         Input item = default;
@@ -58,6 +69,12 @@ static class RemoteInput
                     (3,1) => 32, (3,0) => 64, (_,1) => 128, _ => 256 };
                 if (s.X >= 4) item.Data = s.X - 3;
                 break;
+            case "unicode":
+                var units=char.ConvertFromUtf32(s.X);
+                var items=new Input[units.Length*2];
+                for(int i=0;i<items.Length;i++)
+                    items[i]=new Input{Type=1,ScanCode=units[i/2],KeyFlags=i%2==0 ? 4u:6u};
+                return SendText((uint)items.Length,items,Marshal.SizeOf<Input>())==items.Length;
             case "key":
                 item.Type = 1;
                 item.VirtualKey = (ushort)s.X;

@@ -148,7 +148,7 @@ public sealed partial class Link
             if (intent!="" || request!="") StopReverse();
             local=role=="R1" ? new(reverseRequest,"",reverseToken,reverseQueue.ToArray(),macEdge ? LayoutId : "")
                 : new("",reverseToken!="" ? "+"+reverseRequest : declined!="" ? "-"+declined : "",reverseToken,[],macEdge ? LayoutId : "",
-                    version>=8 && aligned && ReverseEnabled && intent=="" ? LayoutId : "");
+                    !externalInput && version>=8 && aligned && ReverseEnabled && intent=="" ? LayoutId : "");
             reverseQueue.Clear();
         }
         var payload=await wire.Exchange(JsonSerializer.Serialize(local),ct,8192);
@@ -163,6 +163,7 @@ public sealed partial class Link
             var before=(reverseRequest,reverseToken);
             if (role=="S1")
             {
+                if ((externalInput || recovery!="") && msg.Request!="") { declined=msg.Request; return; }
                 if (msg.Request!="" && msg.Layout!="" && (!supportsEdge || !aligned || msg.Layout!=LayoutId) ||
                     reverseRequest!="" && msg.Request==reverseRequest && msg.Layout!=(macEdge ? LayoutId : ""))
                 {
@@ -215,7 +216,7 @@ public sealed partial class Link
                 {
                     restoreReverse=false; lastReady=msg.Ready;
                     StopReverse();
-                    status="Mac 已拒绝或停止本次控制";
+                    status="Mac 已拒绝或停止控制";
                 }
             }
             if (before!=(reverseRequest,reverseToken)) Publish();

@@ -3,9 +3,10 @@
 set -euo pipefail
 cd "${0:A:h}"
 export PATH="$PWD/build/sdk:$PATH" DOTNET_CLI_TELEMETRY_OPTOUT=1 DOTNET_NOLOGO=1
-tag=${1:?Usage: ./package-devices.sh vMAJOR.MINOR.PATCH[-alpha.N|-beta.N|-rc.N]}
+tag=${1:?Usage: ./package-devices.sh vMAJOR.MINOR.PATCH}
 source ./Devices/version.sh
 load_devices_version
+[[ "$channel" == Release ]] || { print -u2 "Development builds cannot be packaged for release"; exit 1; }
 [[ "$tag" == "v$version" ]] || { print -u2 "Expected v$version, got $tag"; exit 1; }
 ref=$(git rev-parse HEAD)
 if git show-ref --verify --quiet "refs/tags/$tag"; then

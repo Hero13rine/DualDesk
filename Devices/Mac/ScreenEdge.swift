@@ -162,6 +162,29 @@ final class EdgeControl {
     private var displays: [CGRect] = []
     private var reserved = NSEdgeInsets()
     private var lastLocal = CGPoint.zero
+    // The AppKit surface and the tap run on different threads. Reserve the
+    // pointer before enabling the keyboard tap, including a deferred Dock entry.
+    private let ownership = NSLock()
+    private var pictureOwner = ""
+    private var edgeReserved = false
+    func claimPicture(_ id:String)->Bool {
+        guard !IsSecureEventInputEnabled() else { return false }
+        return ownership.withLock {
+            guard !edgeReserved, pictureOwner.isEmpty else { return false }
+            pictureOwner=id
+            return true
+        }
+    }
+    func releasePicture(_ id:String) {
+        ownership.withLock { if pictureOwner==id { pictureOwner="" } }
+    }
+    private func reserveEdge()->Bool {
+        ownership.withLock {
+            guard pictureOwner.isEmpty, !edgeReserved else { return false }
+            edgeReserved=true
+            return true
+        }
+    }
     private var crossing: Crossing?
     private var motion, controls, keyboard: CFMachPort?
     private var inputLoop: InputLoop?
@@ -177,7 +200,7 @@ final class EdgeControl {
     deinit { stop() }
     private var lastPulse = 0.0
     static var deskflow: Bool {
-        NSWorkspace.shared.runningApplications.contains { $0.bundleURL?.lastPathComponent == "Deskflow.app" }
+        NSWorkspace.shared.runningApplications.contains { !$0.isTerminated && $0.bundleURL?.lastPathComponent == "Deskflow.app" }
     }
     static func permissionProblem(prompt: Bool) -> String? {
         if deskflow { return "请先退出 Mac 上的 Deskflow，避免两个程序同时接管边缘。" }
@@ -295,6 +318,7 @@ final class EdgeControl {
         }
         cursor.restore()
         crossing = nil
+        ownership.withLock { edgeReserved=false }
         pressed.removeAll()
         modifiers.removeAll()
         buttons.removeAll()
@@ -366,6 +390,7 @@ final class EdgeControl {
                 guard let keyboard, NSEvent.pressedMouseButtons == 0, !IsSecureEventInputEnabled(),
                       !(0...127).contains(where: { $0 != 57 && CGEventSource.keyState(.combinedSessionState,key:CGKeyCode($0)) })
                       else { return false }
+                guard reserveEdge() else { return false }
                 CGEvent.tapEnable(tap:keyboard,enable:true)
                 CGEvent.tapEnable(tap:controls,enable:true)
                 guard CGEvent.tapIsEnabled(tap:controls), CGEvent.tapIsEnabled(tap:keyboard) else { cancel("无法接管，已停止跨屏。"); return false }

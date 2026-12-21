@@ -2,6 +2,7 @@ import Foundation
 
 // Device-specific values verified on the current desk. No pairing material here.
 enum DeskProfile {
+  #if !DEVICES
   struct Network: Codable {
     let mac, windows: String
     static func local(_ ip: String) -> Bool {
@@ -23,6 +24,7 @@ enum DeskProfile {
   }
   static let mac = read()?.mac ?? "127.0.0.1", windows = read()?.windows ?? "127.0.0.1"
   static let control: UInt16 = 43680, stream: UInt16 = 43681
+  #endif
   static let vendor: UInt32 = 0x2163, model: UInt32 = 0x2773
   static let manufacturer = "HKC", primary = "DEL40F4", shared = "HKC2773"
   static let macInput = 1, windowsInput = 3

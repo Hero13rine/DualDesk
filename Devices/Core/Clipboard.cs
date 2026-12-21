@@ -124,7 +124,7 @@ public sealed partial class Link
             if(files!=canFiles)
             {
                 canFiles=files;
-                if(!files) FinishFile("对端不支持文件传输");
+                if(!files) FinishFile("另一台电脑不支持文件传输");
                 Publish();
             }
             bool supportsPicture=mixed && local.P>0 && remote.P is 1 or 2;
@@ -185,7 +185,7 @@ public sealed partial class Link
                     Pause(direction);
                     if (modern && Current.Sync?.Contains(direction)==true)
                         wanted[direction]=Guid.NewGuid().ToString("N");
-                    status = "对端已停止" + direction;
+                    status = "另一台电脑已停止" + direction;
                     changed = true;
                 }
                 else if (key != null)

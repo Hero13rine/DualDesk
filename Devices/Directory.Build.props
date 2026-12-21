@@ -1,9 +1,11 @@
 <Project>
-  <!-- Devices only. Omit VersionSuffix for stable builds. Never reset DualDeskBuild. -->
   <PropertyGroup>
+    <!-- Increment only DualDeskBuild for internal deliveries. Release requires an explicit change. -->
     <VersionPrefix>2.3.0</VersionPrefix>
-    <VersionSuffix>alpha.7</VersionSuffix>
-    <DualDeskBuild>14</DualDeskBuild>
+    <DualDeskBuild>28</DualDeskBuild>
+    <DualDeskChannel>Dev</DualDeskChannel>
+    <VersionSuffix Condition="'$(DualDeskChannel)' == 'Dev'">dev.$(DualDeskBuild)</VersionSuffix>
     <FileVersion>$(VersionPrefix).$(DualDeskBuild)</FileVersion>
+    <IncludeSourceRevisionInInformationalVersion>false</IncludeSourceRevisionInInformationalVersion>
   </PropertyGroup>
 </Project>

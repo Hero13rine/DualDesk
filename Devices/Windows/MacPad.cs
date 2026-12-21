@@ -31,7 +31,7 @@ sealed class MacPad : Window
         WindowStartupLocation=WindowStartupLocation.CenterOwner;
         pad.Child=message;
         Content=pad;
-        message.Text="请在 Mac 上允许本次控制\n等待期间不转发键鼠";
+        message.Text="首次使用请在 Mac 上允许控制\n等待期间不转发键鼠";
         pad.MouseDown+=(_,e)=>{
             if (!IsActive || token=="" || closed) return;
             e.Handled=true;

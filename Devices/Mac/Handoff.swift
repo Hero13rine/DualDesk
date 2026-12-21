@@ -20,7 +20,7 @@ struct HandoffPanel:View {
             get:{draft.open || !h.Phase.isEmpty},
             set:{draft.open=$0})) {
             VStack(alignment:.leading,spacing:8) {
-                Text("本机 \(h.Local.isEmpty ? "未绑定":h.Local)   ·   对方 \(h.Remote.isEmpty ? "未绑定":h.Remote)")
+                Text("本机 \(h.Local.isEmpty ? "未绑定":h.Local)   ·   \(d.deviceTitle) \(h.Remote.isEmpty ? "未绑定":h.Remote)")
                 Text(h.Note).foregroundStyle(.secondary)
                 if h.Phase.isEmpty {
                     if h.Local.isEmpty {
@@ -44,7 +44,7 @@ struct HandoffPanel:View {
                     }
                 } else {
                     HStack {
-                        if h.Phase=="offer" { Button("已确认同一屏幕，可回切") { send("allowDisplay",h.Token) } }
+                        if h.Phase=="offer" { Button("可回切，允许并记住") { send("allowDisplay",h.Token) } }
                         if h.Phase=="switch" { Button("已看到本机画面") { send("seenDisplay",h.Token) } }
                         Button("取消交接") { send("cancelDisplay",h.Token) }
                     }
