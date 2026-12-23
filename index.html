@@ -21,7 +21,7 @@
     <h1>多台电脑，<span>一个工作空间</span></h1>
     <p>在 Mac 和 Windows 之间共享键鼠、剪贴板和文件。</p>
     <div class="row">
-      <a class="pill" href="#download">下载 DualDesk</a>
+      <a class="pill" href="#download">下载 2.3.0 正式版</a>
       <button id="play" aria-haspopup="dialog">
         <svg viewBox="0 0 28 28" aria-hidden="true"><circle cx="14" cy="14" r="12" fill="none" stroke="currentColor" stroke-width="1.6"/><path fill="currentColor" d="M11 8.8 19 14l-8 5.2Z"/></svg>
         观看短片 · 0:28
@@ -51,19 +51,23 @@
   </section>
   <section id="download">
     <h2>下载 DualDesk</h2>
-    <p>在两台电脑上分别安装，连接同一局域网后配对。</p>
+    <p>在两台电脑上安装同一版本，在可信局域网内配对。</p>
     <div class="row">
-      <a class="pill" href="https://github.com/Hero13rine/DualDesk/releases/download/v2.3.0-alpha.7/DualDesk-2.3.0-alpha.7-macOS-arm64.zip">下载 macOS 版 <span>↓</span></a>
-      <a class="pill" href="https://github.com/Hero13rine/DualDesk/releases/download/v2.3.0-alpha.7/DualDesk-2.3.0-alpha.7-Windows-x64.zip">下载 Windows 版 <span>↓</span></a>
+      <a class="pill" href="https://github.com/Hero13rine/DualDesk/releases/download/v2.3.0/DualDesk-2.3.0-macOS-arm64.zip">下载 macOS 版 <span>↓</span></a>
+      <a class="pill" href="https://github.com/Hero13rine/DualDesk/releases/download/v2.3.0/DualDesk-2.3.0-Windows-x64.zip">下载 Windows 版 <span>↓</span></a>
     </div>
-    <small>2.3.0-alpha.7 · 构建 14 · 预发布版<br>Apple Silicon · macOS 14+　与　Windows x64</small>
+    <small>2.3.0 正式版<br>Apple Silicon · macOS 14+　与　Windows x64</small>
+    <details>
+      <summary>2.3.0 新功能</summary>
+      <div>复制文件或文件夹，到另一台电脑粘贴时再传输。也可以在两端开启键鼠共享和「设置 → 文件 → 双向拖放文件和文件夹」，直接拖到对方的桌面、Finder 或资源管理器。<br>短片中的第三方应用内拖放和跨屏移动窗口为概念演示。</div>
+    </details>
     <details>
       <summary>安装提示与校验</summary>
-      <div>请在可信局域网内使用。Mac 版未经公证，Windows 版未签名。请核对 <a href="https://github.com/Hero13rine/DualDesk/releases/download/v2.3.0-alpha.7/SHA256SUMS.txt">SHA-256 校验值</a>，并保留两台电脑各自的操作方式。<br><a href="https://github.com/Hero13rine/DualDesk/releases/tag/v2.3.0-alpha.7">查看版本说明 ↗</a></div>
+      <div>仅配对自己的电脑，确认两端的 10 位配对码一致。新配对会授权所有屏幕、键鼠、剪贴板、文件和显示器交接。<br>Mac 版采用临时签名、未经公证，Windows 版未签名。请核对 <a href="https://github.com/Hero13rine/DualDesk/releases/download/v2.3.0/SHA256SUMS.txt">SHA-256 校验值</a>，并保留两台电脑各自的操作方式。<br><a href="https://github.com/Hero13rine/DualDesk/releases/tag/v2.3.0">查看版本说明与显示器交接已知问题 ↗</a></div>
     </details>
   </section>
 </main>
-<footer><b>DualDesk</b><a href="https://github.com/Hero13rine/DualDesk/blob/v2.3.0-alpha.7/docs/guides/devices.md">使用指南</a><a href="https://github.com/Hero13rine/DualDesk/issues">反馈问题 ↗</a></footer>
+<footer><b>DualDesk</b><a href="https://github.com/Hero13rine/DualDesk/blob/v2.3.0/docs/guides/devices.md">使用指南</a><a href="https://github.com/Hero13rine/DualDesk/issues">反馈问题 ↗</a></footer>
 <dialog aria-label="DualDesk 宣传片">
   <video src="DualDesk.mp4" controls playsinline preload="none"></video>
   <button id="close" aria-label="关闭">×</button>
