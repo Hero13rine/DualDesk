@@ -117,7 +117,8 @@ Version 2.3.0 includes file sharing, screen collaboration and local presets. The
 1. 从最新 `main` 新建短期分支。按[版本管理规范](#版本管理规范)确定目标版本和交付范围，完成编号、文档及版本检查。
 2. 在干净的 Apple Silicon Mac 检出目录验证候选提交。通过 PR 合并到 `main` 后，在实际合并提交重新打包。需要 Swift 命令行工具、.NET 10 SDK 和 Python 3。运行下方命令，参数换成本次标签。脚本仅在本地构建和验证。旧的 `package.sh` 只用于 1.0。
 3. 核对 `build/dist/<版本>/` 的两个压缩包、签名说明和 `SHA256SUMS.txt`。按[第三方声明](../THIRD_PARTY_NOTICES.md)和[打包检查](../scripts/package-notices.py)核对两端的 LICENSE 及依赖许可。解压后对照两端 `BUILD.txt` 的版本、构建号与提交号。分开记录模拟、回环、双机和外接屏实测，保留未通过项目。按[使用指南](guides/devices.md#本地候选构建与回退)验证回退。
-4. 发布获准后创建带注释的版本标签，只推送本次标签。创建正式 Release 并确认下载入口。上传后重新下载核验。已发布的标签与文件不覆盖，修复另发新版。
+4. GitHub Release 标题和正文、中英文 README 及官网只展示产品版本号，不写构建号。构建号保留在验收记录、归档和包内版本信息中。同步核对官网的两个安装包、校验文件、版本说明和使用指南。
+5. 发布获准后创建带注释的版本标签，只推送本次标签。创建正式 Release 并确认下载入口。上传后重新下载核验。已发布的标签与文件不覆盖，修复另发新版。
 
 ```sh
 ./package-devices.sh v2.3.0
