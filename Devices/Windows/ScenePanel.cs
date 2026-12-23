@@ -9,13 +9,40 @@ namespace Devices;
 
 sealed partial class Dashboard
 {
+    // Keep the editor attached during unrelated dashboard updates. Drafts live
+    // only in this UI and must never cross an identity or connection boundary.
+    readonly StackPanel sceneSlot=new();
+    string sceneKey="";
+    TextBlock? sceneFeedback;
+
+    void UpdateScene(Snapshot s)
+    {
+        bool show=s.Modern && s.Online!="" && s.Remaining==0 && settingsOpen && section=="场景" &&
+            (selection=="" || selection==s.Online) && s.Peers.Any(p=>p.Id==s.Online);
+        var key=show ? JsonSerializer.Serialize(new {s.Online,Title=s.DeviceTitle(),s.Scenes,s.Review}) : "";
+        if(sceneKey!=key){
+            sceneKey=key;
+            sceneSlot.Children.Clear();
+            sceneFeedback=null;
+            if(show)sceneSlot.Children.Add(ScenePanel(s));
+        }
+        if(sceneFeedback!=null && sceneFeedback.Text!=s.SceneNotice){
+            sceneFeedback.Text=s.SceneNotice;
+            sceneFeedback.Visibility=s.SceneNotice=="" ? Visibility.Collapsed : Visibility.Visible;
+            if(s.SceneNotice!="")((Expander)sceneSlot.Children[0]).IsExpanded=true;
+        }
+    }
+
     Expander ScenePanel(Snapshot s)
     {
         var stack=new StackPanel();
-        void Send(string action,string value)=>link.Run(new(action,value,s.Online));
+        string device=s.Online;
+        void Send(string action,string value)=>link.Run(new(action,value,device));
         void Add(UIElement element)=>stack.Children.Add(element);
         Add(Label("方向以本机为准。保持表示不改该项。保存不会启动共享。"));
-        if (s.SceneNotice!="") Add(Label(s.SceneNotice));
+        sceneFeedback=Label("");
+        sceneFeedback.Visibility=Visibility.Collapsed;
+        Add(sceneFeedback);
         if (s.Review is {} plan)
         {
             Add(Label(plan.Summary));
@@ -75,6 +102,6 @@ sealed partial class Dashboard
             Add(grid);
             Add(Row(save,ActionButton("清空表单",()=>Edit(new("","","未指定","保持","保持","保持","保持","保持","保持")))));
         }
-        return new Expander {Header="本机场景",Content=stack,IsExpanded=s.SceneNotice!="" || s.Review!=null};
+        return new Expander {Header="本机场景",Content=stack,IsExpanded=true};
     }
 }

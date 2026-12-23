@@ -93,7 +93,9 @@ public sealed partial record Desk(MonitorRect[] Source, MonitorRect[] Target, Of
 public sealed partial class Link
 {
     // Sent only on changes, in the existing permission round after V5 negotiation.
-    sealed record DeskUpdate(MonitorRect[] Screens, string Key, Offset? Location, int Identify, int Edit, bool Ready, string FitSide="", ExchangeState? Handoff=null, DisplayWire? Hardware=null, ScreenInfo? Screen=null);
+    sealed record DeskUpdate(MonitorRect[] Screens, string Key, Offset? Location, int Identify, int Edit, bool Ready, string FitSide="", ExchangeState? Handoff=null, DisplayWire? Hardware=null, ScreenInfo? Screen=null,FileClipboardWire? FileClipboard=null,
+        [property:System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)]
+        bool Poll=false);
     bool canFit;
     MonitorRect[] monitors = [], otherScreens = [];
     Desk? desk;
@@ -183,7 +185,7 @@ public sealed partial class Link
         "left"=>"right", "right"=>"left", "top"=>"bottom", "bottom"=>"top",
         ""=>"", _=>throw new InvalidDataException()
     };
-    void ReadDesk(string json)
+    bool ReadDesk(string json)
     {
         var update=JsonSerializer.Deserialize<DeskUpdate>(json) ?? throw new InvalidDataException();
         if (update.Screens==null || update.Screens.Length>0 && !Desk.Valid(update.Screens)) throw new InvalidDataException();
@@ -228,10 +230,12 @@ public sealed partial class Link
         if(role=="S1" && remoteScreen?.Plan!=update.Screen?.Plan){CancelSwitch();menuRevision++;}
         if(remoteScreen?.SupportsPlan!=update.Screen?.SupportsPlan && localPlan!=null) dirty=true;
         remoteScreen=update.Screen;
+        ReadFileClipboard(update.FileClipboard);
         ReadDisplay(update.Hardware);
         CheckSwitch();
         receivedEdit=update.Edit;
         Publish();
+        return update.Poll;
     }
     void PrepareDesk()
     {

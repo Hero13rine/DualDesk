@@ -117,7 +117,7 @@ sealed class DesktopPanel : Canvas
     {
         link=service;
         state=link.View();
-        Height=270;
+        Height=222;
         ClipToBounds=true;
         var dot=new GeometryDrawing(new SolidColorBrush(Color.FromArgb(44,110,130,160)),null,
             new EllipseGeometry(new Point(9,9),1,1));

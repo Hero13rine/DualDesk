@@ -32,13 +32,16 @@ sealed class MacEdge : IDisposable
     readonly CursorParking parking=new();
     readonly Hook mouse,keyboard;
     readonly HashSet<int> held=new();
-    Point previous,anchor;
+    PointerSample previous;
+    Point anchor;
     IntPtr mouseHandle,keyHandle;
     SeamTravel? travel;
     string token="",peer="",request="";
     long nextPulse,quietUntil;
     bool away,shared;
 
+    public Func<bool>? InPicture {get;set;}
+    public Action? CheckFilePress {get;set;}
     public MacEdge(Link service)
     {
         link=service;
@@ -48,7 +51,6 @@ sealed class MacEdge : IDisposable
     }
     public void Update(Snapshot s)
     {
-        if(s.Shared && s.Across) quietUntil=Environment.TickCount64+250;
         var next=s.MacEdge ? s.ReverseToken : "";
         if(next==token) return;
         Reset();
@@ -58,7 +60,9 @@ sealed class MacEdge : IDisposable
         peer=s.Online;
         request=s.ReverseRequest;
         travel=new(s.Board);
-        GetCursorPos(out previous);
+        var revision=RemoteInput.MoveRevision;
+        if(!GetCursorPos(out var p)) { Cancel(); return; }
+        previous=new(p,revision);
         quietUntil=Environment.TickCount64+250;
         nextPulse=0;
         poll.Start();
@@ -87,6 +91,7 @@ sealed class MacEdge : IDisposable
             link.Run(new("macInput","pulse",token));
             nextPulse=now+180;
         }
+        var revision=RemoteInput.MoveRevision;
         if(!GetCursorPos(out var p)) { Cancel(); return; }
         if(away)
         {
@@ -94,12 +99,15 @@ sealed class MacEdge : IDisposable
             if(p!=anchor) Cancel(2);
             return;
         }
+        CheckFilePress?.Invoke();
         var old=previous;
-        previous=p;
-        if(p==old || now<quietUntil || travel==null) return;
+        previous=new(p,revision);
+        if(InPicture?.Invoke()==true) { quietUntil=now+250;return; }
+        if(p==old.Position || now<quietUntil || travel==null) return;
         var b=Forms.Screen.FromPoint(p).Bounds;
         if(p.X!=b.Left && p.X!=b.Right-1 && p.Y!=b.Top && p.Y!=b.Bottom-1) return;
-        if(link.View().Across || !b.Contains(old) || Busy(p) || !travel.Enter(p.X,p.Y,p.X-old.X,p.Y-old.Y,false)) return;
+        if(!b.Contains(old.Position) || link.View().Across || Busy(p)) return;
+        if(!previous.EnterFrom(old,RemoteInput.MoveRevision,travel)) return;
         anchor=new(b.Left+b.Width/2,b.Top+b.Height/2);
         away=true;
         if(!SetCursorPos(anchor.X,anchor.Y)) { Cancel(); return; }
@@ -108,8 +116,11 @@ sealed class MacEdge : IDisposable
         keyHandle=SetWindowsHookExW(13,keyboard,module,0);
         if(mouseHandle==IntPtr.Zero || keyHandle==IntPtr.Zero) { Cancel(); return; }
         parking.Park();
-        Send(new("enter",0));
-        Send(travel.Position);
+        if(shared) Send(travel.Position with { Kind="enterAt" });
+        else {
+            Send(new("enter",0));
+            Send(travel.Position);
+        }
     }
     void Send(Stroke s)=>link.Run(new("macInput",$"{s.Kind},{s.X},{s.Y}",token));
     void Return()
@@ -119,14 +130,14 @@ sealed class MacEdge : IDisposable
         if(keyHandle!=IntPtr.Zero) UnhookWindowsHookEx(keyHandle);
         mouseHandle=keyHandle=IntPtr.Zero;
         held.Clear();
-        parking.Restore();
         if(travel!=null)
         {
+            // The new position is also the origin for an immediate reversal.
             var p=travel.ReturnPoint;
-            previous=new(p.X,p.Y);
+            previous=new(new Point(p.X,p.Y),RemoteInput.MoveRevision);
             SetCursorPos(p.X,p.Y);
         }
-        quietUntil=Environment.TickCount64+150;
+        parking.Restore();
     }
     void Reset()
     {

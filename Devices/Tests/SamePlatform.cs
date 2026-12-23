@@ -27,7 +27,7 @@ static class SamePlatform
         {
             var node=new Link(Path.Combine(root,i.ToString()),IPAddress.Loopback,"Twin",49731+i,49732-i,
                 receiver:mac?null:new InputSink(s=>{ received[i].Enqueue(s); return true; }),
-                sender:mac,inputVersion:i==1 && legacy?10:11,
+                sender:mac,inputVersion:i==1 && legacy?10:11,macPicture:true,samePicture:i==0,
                 capture:mac?null:_=>throw new Exception("unexpected capture"));
             node.ReverseReceived+=batch=>{ foreach(var s in batch.Events) received[i].Enqueue(s); };
             node.Received+=clips[i].Enqueue;

@@ -47,7 +47,12 @@ sealed class CursorParking : Forms.NativeWindow, IDisposable
             if (!SetLayeredWindowAttributes(Handle,0,1,2)) { DestroyHandle(); return; }
         }
         // HWND_TOPMOST, SWP_NOACTIVATE | SWP_SHOWWINDOW
-        if (SetWindowPos(Handle,new IntPtr(-1),parked.X,parked.Y,1,1,0x50)) watch.Start();
+        if (!SetWindowPos(Handle,new IntPtr(-1),parked.X,parked.Y,1,1,0x50)) return;
+        // A stationary pointer may never generate WM_SETCURSOR. Set its
+        // shape now, only while our window owns the pixel under it.
+        if (Forms.Cursor.Position == parked && WindowFromPoint(parked) == Handle)
+            SetCursor(IntPtr.Zero);
+        watch.Start();
     }
 
     internal void Restore()

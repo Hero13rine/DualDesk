@@ -102,8 +102,11 @@ final class ReturnedCursor {
     private var redraw:Task<Void,Never>?
     private var parked:CGPoint?
     private let observe:Bool
+    private let warp:(CGPoint)->CGError
     static let marker:Int64=0x444443555253
-    init(cursor:LocalCursor=LocalCursor(),observe:Bool=true) {
+    init(cursor:LocalCursor=LocalCursor(),observe:Bool=true,
+         warp:@escaping (CGPoint)->CGError=CGWarpMouseCursorPosition) {
+        self.warp=warp
         self.cursor=cursor
         self.observe=observe
     }
@@ -125,6 +128,14 @@ final class ReturnedCursor {
         guard cursor.hide(freeze:false) else { restore(); return }
         parked=point
         if observe { redraw=CursorRedraw.schedule(on:display) }
+    }
+
+    // The previous parked point must never become the first visible point.
+    func land(at point:CGPoint) -> Bool {
+        guard parked != nil else { return true }
+        guard warp(point) == .success else { return false }
+        restore()
+        return true
     }
 
     func activity(_ marker:Int64?) {

@@ -8,7 +8,7 @@ public sealed partial class Link
     sealed record DisplayWire(string Token, string Mode, string Phase);
     // Only the original requester may continue, after the matching camera and
     // native layout have both stopped. Clear on disconnect, timeout or cancellation.
-    record ScreenInfo(string Version,bool ViewOnly,string Stopped,string Restored,bool Scoped=false,bool SupportsPlan=false,DisplayPlan? Plan=null);
+    record ScreenInfo(string Version,bool ViewOnly,string Stopped,string Restored,bool Scoped=false,bool SupportsPlan=false,DisplayPlan? Plan=null,bool MacPicture=false,bool OrderedReturn=false);
     record PendingSwitch(string Picture,string Layout,long Until,string Retry="");
     ScreenInfo? remoteScreen;
     PendingSwitch? pendingSwitch;
@@ -16,7 +16,7 @@ public sealed partial class Link
     public static string Product => ProductVersion.Split("-dev.") is [_,var build] ? "开发版 · Build "+build : ProductVersion;
     static readonly string ProductVersion=typeof(Link).Assembly.GetCustomAttributes(typeof(System.Reflection.AssemblyInformationalVersionAttribute),false)
         .OfType<System.Reflection.AssemblyInformationalVersionAttribute>().First().InformationalVersion.Split('+')[0];
-    ScreenInfo LocalScreen()=>new(Product,viewOnly || externalInput,stoppedPicture,restoredLayout,true,true,role=="R1" && displayAdapter ? localPlan:null);
+    ScreenInfo LocalScreen()=>new(Product,viewOnly || externalInput,stoppedPicture,restoredLayout,true,true,role=="R1" && displayAdapter ? localPlan:null,macPicture,OrderedReturn:true);
     DisplayPlan? localPlan;
     DisplayPlan? ActivePlan => role=="R1" ? localPlan:remoteScreen?.Plan;
     static string ModeScope(DisplaySession d)=>d.Plan?.Scope(d.Mode) ?? d.Mode;
@@ -32,7 +32,7 @@ public sealed partial class Link
         return screens.SingleOrDefault(s=>s is {X:1080,Y:0,W:2560,H:1440});
     }
     bool CanSwitch=>DisplayAvailable && phase=="" && pendingSwitch==null && remoteScreen?.Scoped==true &&
-        picture is {Live:true} && (display==null || display is {Mode:"wide",Phase:"active"});
+        picture is {Live:true,FromMac:false} && (display==null || display is {Mode:"wide",Phase:"active"});
     void CancelSwitch(){
         if(pendingSwitch==null) return;
         pendingSwitch=null;
@@ -64,7 +64,7 @@ public sealed partial class Link
     void StageDisplay(string step)
     {
         display=display! with { Phase=step };
-        displayDeadline=step=="active" ? long.MaxValue : Now+60000;
+        displayDeadline=step switch { "active"=>long.MaxValue, "returning"=>Now+12000, _=>Now+60000 };
         dirty=true;
     }
     void FinishDisplay(string note="交接已结束，请核对本机布局")
@@ -97,7 +97,7 @@ public sealed partial class Link
             return;
         }
         if(online=="" || cmd.Id!=online) return;
-        if(cmd.Action=="retryPicture" && role=="S1" && picture is {Live:true} live && cmd.Value==live.Token &&
+        if(cmd.Action=="retryPicture" && !SendingPicture && role=="S1" && picture is {Live:true} live && cmd.Value==live.Token &&
             remoteScreen?.Scoped==true && (display==null || CanSwitch)){
             pendingSwitch=new(cmd.Value,display?.Token ?? "",Now+20000,live.Screen.Key);
             EndPicture();
@@ -124,7 +124,16 @@ public sealed partial class Link
         }
         if(display is not {} d || cmd.Value!=d.Token) return;
         switch(cmd.Action){
+            // Keep the Windows lease (and DP signal) until the Mac adapter has checked HDMI.
+            // Legacy clients and temporary desktops still end in one step.
+            case "displayStop" when d.Phase=="returning": break;
+            case "displayStop" when d is {Mode:"dual",Phase:"active"} && remoteScreen?.OrderedReturn==true:
+                StageDisplay("returning"); break;
             case "displayStop": FinishDisplay(); break;
+            case "displayReturned" when role=="S1" && d.Phase=="returning":
+                FinishDisplay("已读回 HDMI，请核对实际画面和布局"); break;
+            case "displayRelease" when d.Phase=="returning":
+                FinishDisplay("已结束等待，请核对输入源和布局"); break;
             case "displayError": FinishDisplay("交接失败，请核对接线、输入源及系统布局"); break;
             case "displayAccept" when d.Phase=="offer":
                 Remember(Current with {TrustedModes=(Current.TrustedModes ?? []).Union([ModeScope(d)]).ToArray()},
@@ -154,7 +163,8 @@ public sealed partial class Link
         if(display==null){
             if(w.Phase=="ask" && w.Token!=finishedDisplay && CanStartDisplay(w.Mode) && (role=="R1" || w.Mode=="dual")){
                 display=new(w.Token,w.Mode,"offer",Plan:ActivePlan);
-                bool allowed=Current.Grants?.Contains("接收显示交接")==true && Current.TrustedModes?.Contains(ModeScope(display))==true &&
+                bool allowed=Current.Grants?.Contains("接收显示交接")==true &&
+                    (Current.AllHandoffs || Current.TrustedModes?.Contains(ModeScope(display))==true) &&
                     (w.Mode!="wide" || Current.Grants.Contains("发送屏幕画面"));
                 StageDisplay(!allowed ? "offer" : role=="S1" ? "check":"consent");
             }
@@ -178,6 +188,10 @@ public sealed partial class Link
                 } else FinishDisplay("未找到临时扩展屏，已取消");
                 break;
             case ("R1","ready","active"): StageDisplay("active"); break;
+            // A fast Mac return may replace the active snapshot before Windows sees it.
+            case (_,"active","returning") or ("R1","ready","returning")
+                when display.Mode=="dual" && remoteScreen?.OrderedReturn==true:
+                StageDisplay("returning"); break;
         }
     }
 }

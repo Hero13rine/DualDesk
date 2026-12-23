@@ -4,7 +4,9 @@ using System.Text.Json;
 namespace Devices;
 
 // R1 is the original Windows receiver. Reverse control never reuses its forward grants.
-public sealed record ReverseBatch(string Token, Stroke[] Events);
+public sealed record ReverseBatch(string Token, Stroke[] Events,
+    [property:System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)]
+    bool IdleOnly=false);
 
 public sealed partial class Link
 {

@@ -6,7 +6,6 @@ struct LoginSetting:View {
         @Published var enabled=SMAppService.mainApp.status == .enabled
         @Published var note=""
     }
-    var compact=false
     @StateObject private var model=Model()
     var body:some View {
         let login=Toggle("登录时启动",isOn:Binding(get:{model.enabled},set:{ value in
@@ -19,7 +18,7 @@ struct LoginSetting:View {
             model.enabled=status == .enabled
             if status == .requiresApproval { model.note="请在系统设置中允许登录项。" }
         }))
-        if compact {login.toggleStyle(.checkbox)} else {login.toggleStyle(.switch).controlSize(.small)}
+        login.toggleStyle(.switch).controlSize(.small)
         if !model.note.isEmpty { Button(model.note) { SMAppService.openSystemSettingsLoginItems() }.buttonStyle(.link) }
     }
 }
@@ -109,7 +108,7 @@ struct DeskView:View {
                         .background(.regularMaterial,in:Capsule()).padding(10)
                         .frame(maxWidth:.infinity,maxHeight:.infinity,alignment:.bottomTrailing)
                 }
-            }.frame(height:270).clipShape(RoundedRectangle(cornerRadius:16))
+            }.frame(height:222).clipShape(RoundedRectangle(cornerRadius:16))
                 .overlay(RoundedRectangle(cornerRadius:16).stroke(.secondary.opacity(0.18)))
             HStack {
                 Image(systemName:"arrow.up.and.down.and.arrow.left.and.right").foregroundStyle(.secondary)
@@ -167,7 +166,7 @@ struct SharingControls:View {
             }
             Spacer(minLength:2)
             Toggle(title,isOn:Binding(get:{on},set:set)).labelsHidden().toggleStyle(.switch).tint(tint).disabled(!enabled)
-        }.padding(13).frame(maxWidth:.infinity,minHeight:68)
+        }.padding(10).frame(maxWidth:.infinity,minHeight:60)
             .background(tint.opacity(on ? 0.075:0.025),in:RoundedRectangle(cornerRadius:14))
             .overlay(RoundedRectangle(cornerRadius:14).stroke(on ? tint.opacity(0.32):.secondary.opacity(0.16)))
     }
@@ -184,35 +183,46 @@ struct SharingControls:View {
         return store.edgeNotice.isEmpty
     }
     var body:some View {
-        let mac=p.AutoInput || !d.Edge.isEmpty
-        let win=p.AutoReverse==true || d.MacEdge==true && !d.macToken.isEmpty
-        let both=p.AutoInput && p.AutoReverse==true
-        let active=d.Shared==true
-        let note=d.ExternalInput==true ? "Deskflow 正在运行 · 暂停键鼠，保留原设置" : active ? (d.OnMac==true ? "正在使用 \(d.deviceTitle) 的键鼠" : d.Across==true ? "正在使用本机的键鼠" : "已就绪 · 任一边都能主动跨屏") :
-            both ? "等待另一台电脑开启共享" : "两台电脑都能用自己的键鼠跨屏操作"
         VStack(alignment:.leading,spacing:10) {
-            if d.CanShare==true {
-                row("keyboard","键鼠共享",note,.blue,on:both,enabled:both || d.ExternalInput != true && d.Board != nil && (!d.InputWanted || !d.Edge.isEmpty) && (d.macRequest.isEmpty || d.MacEdge==true)) { on in
-                    if !on { store.send("stopKeys","",p.Id) }
-                    else if allow() { store.send("shareKeys","",p.Id) }
-                }
-                if !both && (mac || win) {
-                    HStack {
-                        Text("单向共享 · 使用"+(mac ? "本机" : d.deviceTitle+" 的")+"键鼠").foregroundStyle(.secondary)
-                        Spacer()
-                        Button("关闭单向共享") { store.send("stopKeys","",p.Id) }
+            HStack(spacing:10) {
+                keyboard
+                if let files=d.FileClipboard {
+                    let on=files.Copy || files.Paste
+                    let note=on ? files.title.replacingOccurrences(of:"文件剪贴板 · ",with:"") : "粘贴时传输文件"
+                    row("doc.on.doc","文件剪贴板",note,.teal,on:on) {
+                        store.send("fileClipboard",$0 ? "both":"off",p.Id)
                     }
                 }
-            } else if d.InputAvailable {
-                row("keyboard","键鼠共享","旧版设备 · 使用 Mac 键鼠",.blue,on:mac || win) { on in
-                    if !on { store.send("stopKeys","",p.Id) }
-                    else if allow() { store.send("always","",p.Id) }
+            }
+            if d.CanShare==true && p.AutoInput != (p.AutoReverse==true) {
+                HStack {
+                    Text("单向共享 · 使用"+(p.AutoInput ? "本机" : d.deviceTitle+" 的")+"键鼠").foregroundStyle(.secondary)
+                    Spacer()
+                    Button("关闭单向共享") { store.send("stopKeys","",p.Id) }
                 }
             }
             if !store.edgeNotice.isEmpty { Text(store.edgeNotice).foregroundStyle(.orange) }
             HStack(spacing:10) {
                 clipboard("文本","doc.on.clipboard")
                 clipboard("图片","photo")
+            }
+        }
+    }
+    @ViewBuilder private var keyboard:some View {
+        let mac=p.AutoInput || !d.Edge.isEmpty
+        let win=p.AutoReverse==true || d.MacEdge==true && !d.macToken.isEmpty
+        let both=p.AutoInput && p.AutoReverse==true
+        let active=d.Shared==true
+        let note=d.ExternalInput==true ? "Deskflow 正在运行" : active ? (d.OnMac==true ? "使用 \(d.deviceTitle) 的键鼠" : d.Across==true ? "使用本机键鼠" : "双向就绪") : both ? "等待另一台电脑开启" : "沿接缝跨屏"
+        if d.CanShare==true {
+            row("keyboard","键鼠共享",note,.blue,on:both,enabled:both || d.ExternalInput != true && d.Board != nil && (!d.InputWanted || !d.Edge.isEmpty) && (d.macRequest.isEmpty || d.MacEdge==true)) { on in
+                if !on { store.send("stopKeys","",p.Id) }
+                else if allow() { store.send("shareKeys","",p.Id) }
+            }
+        } else if d.InputAvailable {
+            row("keyboard","键鼠共享","旧版设备 · 使用 Mac 键鼠",.blue,on:mac || win) { on in
+                if !on { store.send("stopKeys","",p.Id) }
+                else if allow() { store.send("always","",p.Id) }
             }
         }
     }

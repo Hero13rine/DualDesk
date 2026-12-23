@@ -130,12 +130,8 @@ struct DeviceLayout: View {
 
 struct PairConfirmation: View {
     let d: StateData
-    let confirm: (String,String,Bool) -> Void
-    private final class Model:ObservableObject {
-        @Published var keyboard="yes"
-        @Published var text=false
-    }
-    @StateObject private var model=Model()
+    let confirm: (String) -> Void
+    static let notice="仅连接你自己的可信电脑。配对后，双方可查看所有屏幕、控制键鼠、共享剪贴板、传输文件和交接显示器，无需逐项确认。功能按需使用，可在设置中关闭或解除配对。"
     private final class Draft: ObservableObject { @Published var side: String? }
     @StateObject private var draft = Draft()
     var body: some View {
@@ -150,12 +146,9 @@ struct PairConfirmation: View {
             if d.Confirmed {
                 Text("已确认，等待另一台电脑确认").foregroundStyle(.secondary)
             } else {
-                Toggle("键鼠共享",isOn:Binding(get:{model.keyboard=="trustBoth"},set:{model.keyboard=$0 ? "trustBoth":"yes"}))
-                Text("两台电脑都能发起跨屏控制，选择会保存在本机。").font(.caption).foregroundStyle(.secondary)
-                Toggle("持续双向同步新复制的文本",isOn:$model.text)
-                Button("两端一致，确认配对") { confirm(placement,model.keyboard,model.text) }
+                Text(Self.notice).foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true).multilineTextAlignment(.leading)
+                Button("核对码一致，配对并信任全部功能") { confirm(placement) }
                     .buttonStyle(.borderedProminent).controlSize(.large)
-                Text("两端勾选相同项目即可长期使用，也可以只配对。").font(.caption).foregroundStyle(.secondary)
             }
         }.frame(maxWidth:.infinity).padding(16).background(.blue.opacity(0.07),in:RoundedRectangle(cornerRadius:16))
     }

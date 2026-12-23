@@ -43,6 +43,7 @@ struct InputPad: NSViewRepresentable {
     func updateNSView(_ view: ControlSurface, context: Context) { configure(view) }
     func configure(_ view:ControlSurface){
         view.panEnabled=panEnabled
+        view.macPicture=store.data?.Picture?.FromMac==true
         view.pictureArea = pictureArea
         if session.isEmpty {view.stop();return}
         view.extended = extended
@@ -62,8 +63,13 @@ struct InputPad: NSViewRepresentable {
 
 final class ControlSurface: NSTextView {
     var panEnabled=false
+    var macPicture=false
     private var panOrigin:CGPoint?
-    override func resetCursorRects(){addCursorRect(bounds,cursor:.arrow)}
+    // NSTextView is an input-method client here, not a text selection surface.
+    // AppKit can request the cursor independently of the window's cursor rects.
+    override func resetCursorRects(){addCursorRect(visibleRect,cursor:.arrow)}
+    override func cursorUpdate(with event:NSEvent) { NSCursor.arrow.set() }
+    override func mouseEntered(with event:NSEvent) { NSCursor.arrow.set() }
     var pictureArea:CGRect?
     private var token = ""
     private var output: ((String,String)->Void)?
@@ -98,8 +104,11 @@ final class ControlSurface: NSTextView {
     }
     override func updateTrackingAreas() {
         super.updateTrackingAreas()
-        if let tracking { removeTrackingArea(tracking) }
-        let area = NSTrackingArea(rect:.zero,options:[.inVisibleRect,.activeInKeyWindow,.mouseMoved,.mouseEnteredAndExited],owner:self)
+        if let tracking { removeTrackingArea(tracking); self.tracking=nil }
+        // NSTextView already installs this tracking area on some macOS versions.
+        let options:NSTrackingArea.Options = [.inVisibleRect,.activeInKeyWindow,.mouseMoved,.mouseEnteredAndExited,.cursorUpdate]
+        if trackingAreas.contains(where: { $0.owner === self && $0.options.contains(options) }) { return }
+        let area = NSTrackingArea(rect:.zero,options:options,owner:self)
         addTrackingArea(area)
         tracking = area
     }
@@ -283,7 +292,8 @@ final class ControlSurface: NSTextView {
     }
     private func chord(_ key:Int,_ flags:NSEvent.ModifierFlags){
         var mods=[Int]()
-        if !flags.intersection([.command,.control]).isEmpty {mods.append(17)}
+        if macPicture && flags.contains(.command) {mods.append(91)}
+        else if !flags.intersection([.command,.control]).isEmpty {mods.append(17)}
         if flags.contains(.shift) {mods.append(16)}
         for m in mods {emit("key,\(m),1")}
         emit("key,\(key),1");emit("key,\(key),0")

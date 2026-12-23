@@ -2,7 +2,69 @@ using Devices;
 using System.Net;
 using System.Text.Json;
 
+if(args is ["--file-cost"]){await FileCost.Run();return;}
+if(args is [] or ["--device-trust"])await DeviceTrust.Run();
+if(args is ["--device-trust"])return;
+if(args is [] or ["--receive-folders"])await ReceiveFolderTests.Run();
+if(args is ["--receive-folders"])return;
+if(args is ["--drag-crash"]){await FileCrash.Drops();return;}
+if(args is [] or ["--directory-identity"])DirectoryTrial.Run();
+if(args is ["--directory-identity"])return;
+if(args is [] or ["--file-drag"] or ["--drag-route"])DragRouteTests.Run();
+if(args is ["--drag-route"])return;
+if(args is [])await GroupDrag.Run(smoke:true);
+if(args is ["--group-drag-stress"]){await GroupDrag.Run(stress:true);return;}
+if(args is ["--group-drag"]){await GroupDrag.Run();return;}
+if(args is [])await CrossDrag.Run(smoke:true);
+if(args is ["--file-drag"]){await CrossDrag.Run();return;}
+if(args is []){FileCrash.Storage();FileCrash.GroupStorage();}
+if(args is ["--file-worker",var filePort]){await FileCrash.Child(int.Parse(filePort));return;}
+if(args is ["--group-crash"]){await FileCrash.Groups();return;}
+if(args is ["--file-crash"]){await FileCrash.Run();return;}
+if(args is ["--recovery-child",var folderName,var localPort,var targetPort]){
+    await Recovery.Child(folderName,int.Parse(localPort),int.Parse(targetPort)); return;
+}
+if(args is ["--recovery",var cycles,var restarts,var idleSeconds]){
+    await Recovery.Run(int.Parse(cycles),int.Parse(restarts),int.Parse(idleSeconds)); return;
+}
+if(args is [])await RetryFiles.Run(smoke:true);
+if(args is ["--retry-files"]){await RetryFiles.Run();return;}
+if(args is ["--retry-expiry"]){await RetryFiles.Run(true);return;}
+if(args is [] or ["--file-progress"])FileProgress.Measurement();
+if(args is ["--file-progress"]){await FileProgress.Run();return;}
+if(args is ["--group-expiry"]){await GroupPaste.Run(true);return;}
+if(args is [] or ["--group-paste"])await GroupPaste.Run();
+if(args is ["--group-paste"])return;
+if(args is ["--group-stress"]){await FileGroups.Stress();return;}
+if(args is ["--storage"]){FileGroups.Storage();return;}
+if(args is [] or ["--file-groups"])await FileGroups.Run();
+if(args is ["--file-groups"])return;
+if(args is ["--native-paste"]){await NativePaste.Run();return;}
+if(args is ["--transfer-budget"]){BusyLink.Budgets();return;}
+if(args is ["--mixed-stop"]){await BusyLink.Interrupt();return;}
+if(args is ["--mixed-load"]){await BusyLink.Run();return;}
+if(args is ["--mixed-load",var limit,var jitter,var transfer]){
+    await BusyLink.Run(int.Parse(limit),int.Parse(jitter),int.Parse(transfer));return;
+}
+if(args is ["--mixed-load",var speed,var variance,var kib,var waitForFile]){
+    await BusyLink.Run(int.Parse(speed),int.Parse(variance),int.Parse(kib),int.Parse(waitForFile));return;
+}
+if(args is ["--mixed-load",..])throw new ArgumentException("--mixed-load [KiB/s jitter_ms file_KiB [wait_ms]]");
+if(args is [] or ["--poll-rounds"])LinkFaults.PollHeaders();
+if(args is [] or ["--poll-rounds"])await RoundHeaderTrial.Run();
+if(args is ["--poll-rounds"]){await LinkFaults.Run(true);return;}
+if(args is ["--link-faults"]){await LinkFaults.Run();return;}
+if(args is ["--slow-clipboard"]){await SlowClipboard.Run();return;}
+if(args is [] or ["--file-paste"])await FilePaste.Run();
+if(args is ["--file-paste"])return;
+if(args is [] or ["--scene-picture"])await ScenePicture.Run();
+if(args is ["--scene-picture"])return;
+ViewOnlyPreference.Run();
+SlowClipboard.HeaderBudget();
+BusyLink.Budgets();
+if(args is ["--view-only"]){ await TwinPicture.Run(); return; }
 await SamePlatform.Run();
+await TwinPicture.Run();
 if(args is ["--same-platform"]) return;
 if (Link.CaptureDelay(12,false)!=22 || Link.CaptureDelay(100,false)!=0 || Link.CaptureDelay(100,true)!=33 ||
     Link.PictureBudget(200000,0,true,2,2)!=131072 || Link.PictureBudget(200000,0,true,2,1)!=65536 ||
@@ -21,10 +83,10 @@ foreach(int budget in new[]{Link.PictureBudget(probeFrame.Length,0,false),Link.P
     {
         channel.SetLength(0);
         var timer=System.Diagnostics.Stopwatch.StartNew();
-        await Link.WritePicture(channel,probeFrame.AsMemory(offset,budget),true,()=>true,default);
+        await Link.WriteBlocks(channel,probeFrame.AsMemory(offset,budget),true,()=>true,default);
         channel.WriteByte(42);
         channel.Position=0;
-        if(!await Link.ReadPicture(channel,output.AsMemory(offset,budget),true,default) || channel.ReadByte()!=42)
+        if(!await Link.ReadBlocks(channel,output.AsMemory(offset,budget),true,default) || channel.ReadByte()!=42)
             throw new Exception("lost control boundary");
         longest=Math.Max(longest,timer.ElapsedMilliseconds);
     }
@@ -62,20 +124,20 @@ foreach(var (abortable,blocks) in new[]{(false,3),(true,3),(true,0),(true,1),(tr
     Array.Fill(frame,(byte)37);
     using var wire=new MemoryStream();
     int permits=blocks;
-    await Link.WritePicture(wire,frame,abortable,()=>permits-->0,default);
+    await Link.WriteBlocks(wire,frame,abortable,()=>permits-->0,default);
     if (!abortable && !wire.ToArray().SequenceEqual(frame)) throw new Exception("legacy frame changed");
     if (blocks<3 && wire.Length!=blocks*65537+1) throw new Exception("data after revocation");
     wire.WriteByte(99);
     wire.Position=0;
     var output=new byte[frame.Length];
-    bool complete=await Link.ReadPicture(wire,output,abortable,default);
+    bool complete=await Link.ReadBlocks(wire,output,abortable,default);
     if (complete!=(blocks==3) || complete && !output.SequenceEqual(frame) || wire.ReadByte()!=99)
         throw new Exception("frame boundary after stop");
 }
 foreach(var invalid in new byte[][]{[2],[1,5]})
 {
     try {
-        await Link.ReadPicture(new MemoryStream(invalid),new byte[4],true,default);
+        await Link.ReadBlocks(new MemoryStream(invalid),new byte[4],true,default);
         throw new Exception("invalid frame accepted");
     } catch(Exception e) when(e is EndOfStreamException or InvalidDataException) {}
 }
@@ -101,9 +163,27 @@ foreach (var (shift,x,y,dx,dy) in new[]{
     if(walk.Enter(x,y,dx,dy,true) || walk.Enter(x,y,-dx,-dy,false) ||
         !walk.Enter(x,y,dx,dy,false) || !walk.Position.Valid ||
         walk.Advance(-40*dx,-40*dy,true) || !walk.Advance(-dx,-dy,false) ||
-        walk.ReturnPoint!=new Offset(x-8*dx,y-8*dy)) throw new Exception("edge round trip");
+        walk.ReturnPoint!=new Offset(x-2*dx,y-2*dy)) throw new Exception("edge round trip");
+
+    // The last peer move and leave can both land between two polls.
+    // Across is already false, even after a long crossing.
+    var path=new SeamTravel(new Desk([rect],[rect],shift,"echo"));
+    var inside=new PointerSample(new(x-dx,y-dy),7);
+    var edge=new PointerSample(new(x,y),8);
+    if(edge.EnterFrom(inside,8,path) || (edge with {Revision=7}).EnterFrom(inside,8,path) ||
+       (edge with {Revision=12}).EnterFrom(inside,12,path)) throw new Exception("remote landing echoed back");
+    var localSample=inside with {Revision=8};
+    if(localSample.EnterFrom(edge,8,path) || !edge.EnterFrom(localSample,8,path))
+        throw new Exception("local reversal blocked");
 }
 Console.WriteLine("PASS Windows outbound four edges, held input and safe landing");
+Console.WriteLine("PASS remote landing, mid-poll injection, coalesced moves and immediate local reversal on four edges");
+foreach(var (distance,inset) in new[]{(3,2),(11,8),(22,19),(999,32)}) {
+    var path=new SeamTravel(new Desk([rect],[rect],new Offset(1280,0),"return"));
+    if(!path.Enter(0,300,-1,0,false) || !path.Advance(distance,0,false) ||
+       path.ReturnPoint!=new Offset(inset,300)) throw new Exception("unconsumed return displacement");
+}
+Console.WriteLine("PASS Windows return follows unconsumed motion with bounded landing");
 foreach(var (side,delta) in new[]{("left",new Offset(1,0)),("right",new Offset(-1,0)),("top",new Offset(0,1)),("bottom",new Offset(0,-1))})
 {
     var native=new MonitorRect("w",-100,-200,1920,1440);
@@ -117,7 +197,9 @@ foreach(var (side,delta) in new[]{("left",new Offset(1,0)),("right",new Offset(-
         || Math.Abs((delta.X==0 ? travel.Position.X:travel.Position.Y)/65535.0-
         (delta.X==0 ? 1700.0/1919 : 1330.0/1439))>0.003 ||
         !travel.Advance(-delta.X*10,-delta.Y*10,false) ||
-        Math.Abs(travel.ReturnPoint.X-(x-delta.X*8))>1 || Math.Abs(travel.ReturnPoint.Y-(y-delta.Y*8))>1)
+        ! (travel.ReturnPoint.X>=native.X && travel.ReturnPoint.X<native.Right &&
+          travel.ReturnPoint.Y>=native.Y && travel.ReturnPoint.Y<native.Bottom) ||
+        (x-travel.ReturnPoint.X)*delta.X+(y-travel.ReturnPoint.Y)*delta.Y is <2 or >32)
         throw new Exception("proportional seam "+side);
     if(new SeamTravel(custom).Enter(x,y,delta.X,delta.Y,false)) throw new Exception("unexpected full edge in custom mode");
 }
@@ -155,6 +237,19 @@ try
         sleeping.Run(new("resume","sleep"));
         if(sleeping.View().Recovery!="") throw new Exception("recovery stuck after wake");
         Console.WriteLine("PASS suspended launch, nested wake, offline recovery and completion during sleep");
+        sleeping.Run(new("suspend","desktop"));
+        sleeping.Run(new("suspend","sleep"));
+        sleeping.Run(new("suspend","session"));
+        sleeping.Run(new("resume","sleep"));
+        sleeping.Run(new("resume","session"));
+        sleeping.Run(new("resume","session"));
+        sleeping.Run(new("add"));
+        if(sleeping.View().Remaining!=0)throw new Exception("unverified desktop resumed on wake or session connect");
+        sleeping.Run(new("resume","desktop"));
+        sleeping.Run(new("add"));
+        if(sleeping.View().Remaining==0)throw new Exception("verified desktop did not recover");
+        sleeping.Run(new("cancel"));
+        Console.WriteLine("PASS duplicate connect, resume before verification and recovery after desktop check");
     }
     var ownMac=Path.Combine(root.FullName,"ownMac");
     var ownWin=Path.Combine(root.FullName,"ownWin");
@@ -167,11 +262,85 @@ try
         throw new Exception(label);
     }
     {
+        // Mixed pair, separate screen identities, no operating system capture or input.
+        var macPanel=new MonitorRect("macInternal",0,0,1470,956);
+        using var origin=new Link(Path.Combine(root.FullName,"mac-camera"),IPAddress.Loopback,"Mac",49781,49782,sender:true,macPicture:true);
+        using var viewer=new Link(Path.Combine(root.FullName,"win-viewer"),IPAddress.Loopback,"PC",49782,49781,
+            receiver:new InputSink(_=>true){Desktop=()=>(1280,720)},capture:_=>throw new Exception("wrong camera"),macPicture:true);
+        var macId=origin.View().Id;var pcId=viewer.View().Id;
+        var credits=new System.Collections.Concurrent.ConcurrentQueue<MacFrameRequest>();
+        var delivered=new System.Collections.Concurrent.ConcurrentQueue<PictureFrame>();
+        var keys=new System.Collections.Concurrent.ConcurrentQueue<Stroke>();
+        origin.MacFrameRequested+=credits.Enqueue;
+        viewer.Frame+=delivered.Enqueue;
+        origin.ReverseReceived+=batch=>{foreach(var e in batch.Events) keys.Enqueue(e);};
+        origin.Run(new("screens",JsonSerializer.Serialize(new[]{macPanel})));
+        viewer.Run(new("screens",JsonSerializer.Serialize(new[]{rect})));
+        origin.Run(new("add"));viewer.Run(new("add"));
+        viewer.Run(new("pair","127.0.0.1"));
+        await Eventually(()=>origin.View().Code!="" && viewer.View().Code==origin.View().Code,"reverse picture pair");
+        foreach(var n in new[]{origin,viewer}) n.Run(new("yes","",n.View().Ticket));
+        await Eventually(()=>viewer.View().ScreenMenu.Any(i=>i.Kind=="watch" && i.Title.Contains("1470")),"Mac display available from Windows");
+        viewer.Run(new("watch",rect.Key,macId));
+        if(viewer.View().Picture!=null) throw new Exception("wrong source");
+        async Task<string> RequestMac(){
+            viewer.Run(new("watch",macPanel.Key,macId));
+            var token=viewer.View().Picture.Token;
+            await Eventually(()=>origin.View().Picture?.Token==token,"Mac receives selected screen");
+            return token;
+        }
+        var refused=await RequestMac();
+        origin.Run(new("closePicture",refused,pcId));
+        await Eventually(()=>viewer.View().Picture==null && credits.IsEmpty,"reverse rejection before capture");
+        var approved=await RequestMac();
+        origin.Run(new("showScreen",refused,pcId));
+        if(!credits.IsEmpty) throw new Exception("old approval");
+        origin.Run(new("showScreen",approved,pcId));
+        await Eventually(()=>credits.Count==1 && viewer.View().Picture?.Live==true,"reverse approval grants one capture only");
+        credits.TryDequeue(out var firstCredit);
+        var synthetic=new byte[148000];synthetic[0]=20;synthetic[^1]=95;
+        origin.Run(new("macFrame",firstCredit.MacDemand,refused,synthetic));
+        origin.Run(new("macFrame","old",approved,synthetic));
+        await Task.Delay(140);
+        if(!delivered.IsEmpty) throw new Exception("stale image accepted");
+        origin.Run(new("macFrame",firstCredit.MacDemand,approved,synthetic));
+        await Eventually(()=>delivered.TryPeek(out var frame) && frame.PictureToken==approved && frame.Bytes.SequenceEqual(synthetic),"reverse frame reassembly");
+        if(viewer.View().Shared) throw new Exception("screen grant implies input");
+        viewer.Run(new("displayed",approved,macId));
+        origin.Run(new("shareKeys","",pcId));
+        viewer.Run(new("shareKeys","",macId));
+        await Eventually(()=>origin.View().Shared && viewer.View().Shared,"separate input grant");
+        var session=viewer.View().ReverseToken;
+        void Input(string value)=>viewer.Run(new("pictureInput",value,session+approved));
+        Input("enter,0,0");Input("move,100,240");Input("button,1,1");Input("button,1,0");Input("leave,0,0");
+        await Eventually(()=>keys.Count==5 && keys.First().Kind=="pip:"+approved && keys.Last().Kind=="leave","scoped reverse input, first click and release");
+        viewer.Run(new("viewOnly","on"));
+        Input("enter,0,0");Input("move,4,6");
+        await Eventually(()=>origin.View().PeerViewOnly,"view only at Windows");
+        if(keys.Count!=5) throw new Exception("view only leak");
+        viewer.Run(new("closePicture",approved,macId));
+        await Eventually(()=>origin.View().Picture==null,"Windows closes Mac capture");
+        credits.Clear();
+        _=await RequestMac();
+        await Eventually(()=>credits.Count==1 && viewer.View().Picture?.Live==true,"Mac permission remembered");
+        origin.Run(new("deny","发送屏幕画面",pcId));
+        await Eventually(()=>viewer.View().Picture==null,"Mac revoke stops viewer");
+        credits.Clear();
+        var renewed=await RequestMac();
+        if(!credits.IsEmpty || origin.View().Picture.Live) throw new Exception("revoked consent reused");
+        origin.Run(new("showScreen",renewed,pcId));
+        await Eventually(()=>credits.Count==1,"renewed grant");
+        origin.Run(new("stop"));
+        await Eventually(()=>viewer.View().Picture==null && origin.View().Picture==null,"disconnect cancels reverse capture");
+    }
+    {
         int opened=0,closed=0,frames=0;
         bool pictureFocus=true;
         var pipEvents=new System.Collections.Concurrent.ConcurrentQueue<Stroke>();
-        using var mac=new Link(Path.Combine(root.FullName,"view"),IPAddress.Loopback,"Mac",49711,49712,sender:true);
-        using var win=new Link(Path.Combine(root.FullName,"source"),IPAddress.Loopback,"PC",49712,49711,
+        using var viaWin=new SlowClipboard.Relay(49712);
+        using var viaMac=new SlowClipboard.Relay(49711);
+        using var mac=new Link(Path.Combine(root.FullName,"view"),IPAddress.Loopback,"Mac",49711,viaWin.Port,sender:true);
+        using var win=new Link(Path.Combine(root.FullName,"source"),IPAddress.Loopback,"PC",49712,viaMac.Port,
             receiver:new InputSink(s=>{pipEvents.Enqueue(s);return true;}){Focused=_=>pictureFocus,Desktop=()=>(1280,720)},capture:m=>{
                 Interlocked.Increment(ref opened);
                 return new TestScreen(()=>Interlocked.Increment(ref closed));
@@ -185,6 +354,9 @@ try
         await Eventually(()=>mac.View().Code!="" && mac.View().Code==win.View().Code,"picture pairing");
         foreach(var node in new[]{mac,win}) node.Run(new("yes","",node.View().Ticket));
         await Eventually(()=>mac.View().CanPicture && mac.View().Board!=null,"picture capability");
+        win.Run(new("watch",rect.Key,mid));
+        if(win.View().Picture!=null || win.View().ScreenMenu.Any(i=>i.Kind=="watch")) throw new Exception("unsupported reverse picture");
+        Console.WriteLine("PASS no reverse viewing on original adapters");
         mac.Frame+=frame=>{
             if (frame.Bytes.Length==96000 && frame.Bytes[0]==7 && frame.Bytes[^1]==93) Interlocked.Increment(ref frames);
         };
@@ -543,6 +715,8 @@ try
         File.Delete(destPath);
         File.WriteAllBytes(sourcePath,new byte[2*1024*1024]);
         win.Run(new("deny","接收文件",mid));
+        // Exercise conflicts and cancellation during transfer, from either connection direction.
+        viaWin.Limit=viaMac.Limit=2*1024*1024;
         var raceToken=await OfferFile(mac,win);
         AcceptFile(win,mac,raceToken,destPath);
         await Eventually(()=>win.View().TransferFile?.Offset>0,"write before target conflict");
@@ -572,6 +746,7 @@ try
             await Eventually(()=>win.View().TransferFile==null && !File.Exists(destPath) &&
                 !Directory.EnumerateFiles(dir,"*.part").Any(),"no residue after "+action);
         }
+        viaWin.Limit=viaMac.Limit=0;
         mac.Run(new("connect","",wid));
         await Eventually(()=>mac.View().CanFiles && win.View().CanFiles && win.View().TransferFile==null,"reconnect without file replay");
         if(!mac.View().FileMessage.Contains("中断") || !win.View().FileMessage.Contains("中断"))
@@ -1346,14 +1521,32 @@ try
         a.Run(new("input","pulse",a.View().InputSession));
         b.Run(new("macInput","pulse",b.View().ReverseToken));
     },null,0,150);
-    a.Run(new("input","enter,0,0",dual));
+    var order=new System.Collections.Concurrent.ConcurrentQueue<string>();
+    void WindowsState(Snapshot state) {
+        if(state.Across) order.Enqueue(events.LastOrDefault()==new Stroke("move",555,666) ? "landed":"early");
+    }
+    void MacState(Snapshot state) { if(state.OnMac) order.Enqueue("shown"); }
+    void MacBatch(ReverseBatch batch) {
+        if(batch.Events is [{ Kind:"enter" }, { Kind:"move", X:101,Y:202 }, ..]) order.Enqueue("position");
+    }
+    b.Changed+=WindowsState;
+    a.Run(new("input","enterAt,555,666",dual));
+    await Until(()=>b.View().Across && order.TryPeek(out var s) && s=="landed","Windows lands before ownership notification");
+    b.Changed-=WindowsState;
+    order.Clear();
     a.Run(new("input","key,65,1",dual));
     await Until(()=>b.View().Across && events.Last()==new Stroke("key",65,1),"Mac crosses first");
     a.Run(new("input","leave,0,0",dual));
     await Until(()=>!b.View().Across && events.Last()==new Stroke("key",65,0),"leave releases held input");
-    b.Run(new("macInput","enter,0,0",dual));
-    b.Run(new("macInput","move,101,202",dual));
-    await Until(()=>a.View().OnMac && reverseEvents.Last()==new Stroke("move",101,202),"Windows crosses without switching modes");
+    a.Changed+=MacState;
+    a.ReverseReceived+=MacBatch;
+    b.Run(new("macInput","enterAt,101,202",dual));
+    b.Run(new("macInput","move,303,404",dual));
+    await Until(()=>a.View().OnMac && reverseEvents.Last()==new Stroke("move",303,404),"Windows crosses without switching modes");
+    a.Changed-=MacState;
+    a.ReverseReceived-=MacBatch;
+    if(!order.Take(2).SequenceEqual(new[]{"position","shown"})) throw new Exception("split or hidden landing");
+    Console.WriteLine("PASS Mac receives entry and first position together before state, preserving follow-up motion");
     b.Run(new("macInput","leave,0,0",dual));
     await Until(()=>!a.View().OnMac && a.View().InputSession==dual,"return to neutral");
     a.Run(new("input","enter,0,0",dual));

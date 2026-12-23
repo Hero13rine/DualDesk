@@ -1,10 +1,12 @@
 <Project>
   <PropertyGroup>
-    <!-- Increment only DualDeskBuild for internal deliveries. Release requires an explicit change. -->
     <VersionPrefix>2.3.0</VersionPrefix>
-    <DualDeskBuild>28</DualDeskBuild>
-    <DualDeskChannel>Dev</DualDeskChannel>
-    <VersionSuffix Condition="'$(DualDeskChannel)' == 'Dev'">dev.$(DualDeskBuild)</VersionSuffix>
+    <DualDeskBuild>69</DualDeskBuild>
+    <DualDeskChannel>Release</DualDeskChannel>
+    <!-- Clear the candidate number for ordinary dev builds. Release ignores it. -->
+    <DualDeskAlpha />
+    <VersionSuffix Condition="'$(DualDeskChannel)' == 'Dev' and '$(DualDeskAlpha)' == ''">dev.$(DualDeskBuild)</VersionSuffix>
+    <VersionSuffix Condition="'$(DualDeskChannel)' == 'Dev' and '$(DualDeskAlpha)' != ''">alpha.$(DualDeskAlpha)</VersionSuffix>
     <FileVersion>$(VersionPrefix).$(DualDeskBuild)</FileVersion>
     <IncludeSourceRevisionInInformationalVersion>false</IncludeSourceRevisionInInformationalVersion>
   </PropertyGroup>

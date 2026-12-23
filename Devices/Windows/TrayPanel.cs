@@ -62,19 +62,19 @@ sealed class TrayPanel : Window
         header.Children.Add(new Image{Source=Program.LoadBrandImage(),Width=24,Height=24,Margin=new Thickness(4,0,9,0)});
         header.Children.Add(new TextBlock{Text="DualDesk",FontWeight=FontWeights.SemiBold,FontSize=17,VerticalAlignment=VerticalAlignment.Center});
         body.Children.Add(header);
-        Pair(Main("home","恢复 Mac 桌面","\uE770"),Main("dual","Windows 双屏","\uE7F4"));
+        if(!s.SamePlatform && items.Any(i=>i.Kind is "home" or "dual")) Pair(Main("home","恢复 Mac 桌面","\uE770"),Main("dual","Windows 双屏","\uE7F4"));
         Caption(s.Online==""?"未连接":s.DeviceTitle()+" · 已连接 · "+Dashboard.Sharing(s));
         foreach(var i in items.Where(i=>i.Key=="")) Caption(i.Title);
         if(s.Hardware?.Note is {Length:>0} note) Caption(note);
         Divide();
         Caption("本机 · "+string.Join("   ",s.Monitors.Select((m,i)=>$"屏幕 {i+1}   {m.W} × {m.H}")));
         foreach(var item in items.Where(i=>i.Key!="" && i.Kind is not ("home" or "dual"))) body.Children.Add(Choice(item));
-        var check=new CheckBox{Content="画中画只看 · 保留边缘跨屏",IsChecked=s.ViewOnly,Margin=new Thickness(6,9,0,6)};
-        // Automation Toggle changes IsChecked without raising Click.
-        check.Checked+=(_,_)=>link.Run(new("viewOnly","on"));
-        check.Unchecked+=(_,_)=>link.Run(new("viewOnly","off"));
-        body.Children.Add(check);
-        if(s.PeerViewOnly) Caption("查看端已选择只看");
+        body.Children.Add(new PictureChoice(s.ViewOnly,s.PictureWarning,enabled=>{
+            link.Run(new("viewOnly",enabled ? "on":"off"));
+            var state=link.View();
+            return (state.ViewOnly,state.PictureWarning);
+        }));
+        if(s.PeerViewOnly) Caption(s.DeviceTitle()+" 当前限制为只看");
         if(s.Hardware is null or {Phase:"idle"} && s.Picture==null && !s.Switching && s.Handoff?.Phase is null or ""){
             Divide();
             Caption("本机回退 · 只调整 Windows 输出，不切换信号源");
@@ -89,7 +89,6 @@ sealed class TrayPanel : Window
         if(s.TransferFile is {} f) body.Children.Add(ActionButton("取消文件传输",()=>link.Run(new("cancelFile",f.Token,s.Online))));
         Pair(ActionButton("停止键鼠",()=>link.Run(new("endInput"))),ActionButton("停止剪贴板",()=>link.Run(new("pauseClipboard"))));
         Pair(ActionButton("停止并断开",()=>link.Run(new("stop"))),ActionButton("退出 DualDesk",()=>Application.Current.Shutdown()));
-        body.Children.Add(ScreenService.Login());
         Caption("DualDesk "+Link.Product+(s.PeerVersion==""?"":"   ·   已连接 "+s.PeerVersion));
     }
 }

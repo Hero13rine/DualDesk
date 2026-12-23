@@ -24,6 +24,8 @@ public sealed class InputSink(Func<Stroke,bool> inject)
     public Func<(int Width,int Height)>? Desktop { get; init; }
     public Func<MonitorRect,bool>? Focused { get; init; }
     readonly List<Stroke> held = new();
+    internal bool HoldingInput => held.Count!=0;
+    internal bool OnlyLeft => held is [{Kind:"button",X:1,Y:1}];
     internal bool HoldingKey => held.Any(s=>s.Kind=="key");
     public bool Apply(Stroke s)
     {
@@ -61,7 +63,21 @@ public sealed partial class Link
     string edge = "";
     int width, height;
     bool across;
-    bool viewOnly, receivingPicture, externalInput;
+    bool receivingPicture, picturePositioned, externalInput;
+    readonly PicturePreference picturePreference;
+    bool viewOnly=>picturePreference.ViewOnly;
+    void SetViewOnly(bool enabled){
+        if(enabled) ReleasePictureInput();
+        picturePreference.Set(enabled);
+        if(viewOnly){
+            if(!enabled) ReleasePictureInput();
+            if(role=="R1" && remoteScreen?.Scoped!=true && picture!=null){
+                EndPicture();
+                status="旧版查看端无法区分跨屏与画中画输入，已停止画面";
+            }
+        }
+        dirty=true;
+    }
     bool PictureAllowed=>!externalInput && !viewOnly && remoteScreen is {Scoped:true,ViewOnly:false};
     void ReleasePictureInput(){
         if(sharedPicture || receivingPicture && sharedToken!="") ResetShared();
@@ -69,7 +85,8 @@ public sealed partial class Link
     }
     static bool IsPictureStart(Stroke s)=>s.Kind?.StartsWith("pip:",StringComparison.Ordinal)==true;
     bool StartPictureInput(Stroke s){
-        if(!PictureAllowed || picture is not {Live:true} p || s.Kind!="pip:"+p.Token || !sink!.Release()) return false;
+        if(!SendingPicture || !PictureAllowed || picture is not {Live:true} p || s.Kind!="pip:"+p.Token || !sink!.Release()) return false;
+        picturePositioned=false;
         receivingPicture=true;
         return true;
     }
@@ -78,7 +95,21 @@ public sealed partial class Link
     bool Inject(Stroke s,out bool focusLost){
         focusLost=false;
         if(!receivingPicture) return s.Kind!="unicode" && sink!.Apply(s);
-        if(!PictureAllowed || picture is not {Live:true}) return false;
+        if(!PictureAllowed || picture is not {Live:true} p) return false;
+        // Windows viewers send coordinates relative to the selected screen. Convert
+        // on the source using native bounds, independent of layout fit and zoom.
+        if(samePlatform){
+            if(s.Kind=="move"){
+                var m=p.Screen;
+                int left=monitors.Min(r=>r.X),top=monitors.Min(r=>r.Y);
+                static int Map(int value,int start,int size,int span) =>
+                    (int)(((start+Math.Round(value*(size-1)/65535.0)+0.5)*65536)/span);
+                s=new("move",Map(s.X,m.X-left,m.W,monitors.Max(r=>r.Right)-left),
+                             Map(s.Y,m.Y-top,m.H,monitors.Max(r=>r.Bottom)-top));
+                picturePositioned=true;
+            }
+            if(!picturePositioned) return false;
+        }
         if(s.Kind is "key" or "unicode" && PictureFocusLost){
             focusLost=true;
             NoteStop(FocusLost);

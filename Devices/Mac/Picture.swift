@@ -5,6 +5,8 @@ struct PictureState: Decodable {
     let Token:String
     let Screen:MonitorRect
     let Live:Bool
+    var FromMac:Bool?
+    var Sending:Bool?
 }
 
 struct PicturePacket: Decodable {
@@ -20,7 +22,7 @@ struct PictureDecoder {
             decoder=FrameDecoder()
             token=frame.PictureToken
         }
-        guard frame.Bytes.starts(with:"DDH1".utf8) else { return nil }
+        guard frame.Bytes.starts(with:"DDH1".utf8) || frame.Bytes.starts(with:[0xff,0xd8,0xff]) else { return nil }
         return decoder.decode(frame.Bytes)
     }
 }
@@ -32,20 +34,35 @@ struct PicturePicker:View {
         HStack {
             Label("画中画",systemImage:"pip").font(.headline)
             Spacer()
-            if let p=d.Picture {
-                Text(p.Live ? "正在查看 Windows" : "正在连接 Windows 画面").foregroundStyle(.secondary)
+            let actions=(d.ScreenMenu ?? []).filter{["dual","wide","takeDisplay"].contains($0.Kind ?? "") && !$0.Key.isEmpty}
+            if !actions.isEmpty && d.Hardware?.Token.isEmpty != false {
+                Menu("显示器交接") {
+                    ForEach(actions,id:\.Key) { item in
+                        Button(item.Title){store.send("screenShortcut",item.Key,d.Online)}
+                    }
+                }.fixedSize()
+            }
+            if let p=d.Picture,p.Sending==true {
+                let number=(d.Monitors.firstIndex(of:p.Screen) ?? -1)+1
+                Text((p.Live ? "正在共享":"请求查看")+" · 屏幕 "+String(number))
+                Toggle("只看",isOn:Binding(get:{d.ViewOnly==true},set:{store.send("viewOnly",$0 ? "on":"off")})).toggleStyle(.checkbox)
+                if let notice=d.PictureWarning,!notice.isEmpty { Text(notice).font(.caption).foregroundStyle(.orange) }
+                if !p.Live {Button("允许并记住") {store.send("showScreen",p.Token,d.Online)}}
+                Button(p.Live ? "停止共享":"拒绝"){store.send("closePicture",p.Token,d.Online)}
+            } else if let p=d.Picture {
+                Text(p.Live ? "正在查看屏幕 \((d.Board?.Target.firstIndex(of:p.Screen) ?? -1)+1)" : "正在连接画面").foregroundStyle(.secondary)
                 if p.Live { Button("显示浮窗") { store.viewer.show() } }
                 Button(p.Live ? "停止":"取消") { store.send("closePicture",p.Token,d.Online) }
             } else if d.CanPicture==true, let screens=d.Board?.Target {
-                Menu("选择 Windows 屏幕") {
+                Menu(d.SamePlatform==true ? "选择 Mac 屏幕":"选择 Windows 屏幕") {
                     ForEach(screens.indices,id:\.self) { i in
                         let m=screens[i]
                         Button("屏幕 \(i+1) · \(m.W) × \(m.H)") { store.send("watch",m.Key,d.Online) }
-                            .disabled(m.W>4096 || m.H>4096 || m.H%4 != 0)
+                            .disabled(m.W>4096 || m.H>4096 || d.SamePlatform != true && m.H%4 != 0)
                     }
                 }.fixedSize()
             } else {
-                Text("需要支持画中画的 Windows 端及可用屏幕").foregroundStyle(.secondary)
+                Text("需要两端支持画中画且有可用屏幕").foregroundStyle(.secondary)
             }
         }.padding(12).background(.quaternary,in:RoundedRectangle(cornerRadius:10))
     }
@@ -147,7 +164,7 @@ final class PictureViewer:NSObject,ObservableObject,NSWindowDelegate {
         token=""
     }
     func update(_ d:StateData,_ store:Store) {
-        guard let p=d.Picture,p.Live else { close(); return }
+        guard let p=d.Picture,p.Live,p.Sending != true else { close(); return }
         if token==p.Token { return }
         close()
         self.store=store
@@ -158,7 +175,7 @@ final class PictureViewer:NSObject,ObservableObject,NSWindowDelegate {
         let w=NSWindow(contentRect:NSRect(x:0,y:0,width:720,height:470),
             styleMask:[.titled,.closable,.resizable,.miniaturizable],backing:.buffered,defer:false)
         w.isReleasedWhenClosed=false
-        w.title="DualDesk · Windows · \(p.Screen.W) × \(p.Screen.H)"
+        w.title="\(d.deviceTitle) · 屏幕 \((d.Board?.Target.firstIndex(of:p.Screen) ?? -1)+1) · \(p.Screen.W) × \(p.Screen.H)"
         w.delegate=self
         w.contentView=NSHostingView(rootView:PictureCanvas(store:store,viewer:self))
         w.contentMinSize=NSSize(width:440,height:220)
@@ -194,12 +211,12 @@ struct PictureCanvas:View {
             VStack(spacing:0) {
                 HStack {
                     if d.PictureAllowed != true {
-                        Text(d.ExternalInput==true ? "Deskflow 正在运行 · 画中画只看" : d.PeerViewOnly==true ? "Windows 已设为只看":d.ViewOnly==true ? "只看 · 边缘跨屏不变":"只看 · 操作需更新两端")
+                        Text(d.ExternalInput==true ? "Deskflow 正在运行 · 画中画只看" : d.PeerViewOnly==true ? "另一台电脑当前限制为只看":d.ViewOnly==true ? "只看 · 边缘跨屏不变":"只看 · 操作需更新两端")
                     } else if d.Shared==true {
                         if d.OnMac==true {
-                            Text("Windows 正在控制 Mac，返回后可点击画面")
+                            Text("另一台电脑正在控制本机，返回后可点击画面")
                         } else if d.Across==true {
-                            Text("正在控制 Windows · 移出或按 Esc 返回")
+                            Text("正在操作画面 · 移出或按 Esc 返回")
                         } else {
                             Text("点击画面直接操作 · 移出或按 Esc 恢复跨屏")
                         }
@@ -207,7 +224,7 @@ struct PictureCanvas:View {
                         Text(d.InputSession.isEmpty ? "等待授权" : "点击接管 · Esc 停止")
                         Button("停止控制") { store.send("endInput","",d.InputSession) }
                     } else {
-                        if d.PadBlocked==true {
+                        if d.SamePlatform==true || d.PadBlocked==true {
                             Text("只读 · 两端键鼠共享就绪后可直接点击")
                         } else if d.InputWanted || !d.macRequest.isEmpty {
                             Text("只读 · 请先结束其他控制会话")
@@ -228,7 +245,8 @@ struct PictureCanvas:View {
                 }.padding(10)
                 HStack {
                     Toggle("只看",isOn:Binding(get:{d.ViewOnly==true},set:{store.send("viewOnly",$0 ? "on":"off")})).toggleStyle(.checkbox)
-                    Text(viewer.rate).monospacedDigit()
+                    if let notice=d.PictureWarning,!notice.isEmpty { Text(notice).foregroundStyle(.orange) }
+                    else { Text(viewer.rate).monospacedDigit() }
                     Spacer()
                     Text(viewer.zoom>1 ? "⌥ 拖动平移":"请将窗口移到所选屏幕").foregroundStyle(.secondary)
                     Button("重试"){store.send("retryPicture",p.Token,d.Online)}.disabled(d.PeerVersion?.isEmpty != false)
@@ -240,7 +258,7 @@ struct PictureCanvas:View {
                         let canControl=d.PictureAllowed==true && (d.PictureControl==true || d.Shared==true && d.OnMac != true)
                         let session=canControl ? d.InputSession:""
                         PictureScroll(image:image,size:size,viewport:geo.size,pad:InputPad(store:store,session:session,
-                            extended:d.ExtendedInput,windowsKey:d.WindowsKey,pictureArea:Self.area(p.Screen,board.nativeBounds),
+                            extended:d.ExtendedInput,windowsKey:d.WindowsKey,pictureArea:Self.area(p.Screen,p.FromMac==true ? p.Screen.rect:board.nativeBounds),
                             sharedPicture:d.Shared==true ? p.Token:nil,panEnabled:viewer.zoom>1))
                     } else { ProgressView().frame(maxWidth:.infinity,maxHeight:.infinity) }
                 }.background(.black)
