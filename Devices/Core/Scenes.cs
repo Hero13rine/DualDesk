@@ -5,7 +5,11 @@ namespace Devices;
 // Values are relative to this device. Only preferences live in a preset.
 public sealed record Scene(string Id,string Name,string Main,string Keys,string Text,string Images,
                            string Audio,string Files,string Windows);
-public sealed record SceneReview(string Id,string Token,string Summary,bool KeysChanged,bool NeedsInput);
+public sealed record SceneReview(string Id,string Token,string Summary,bool KeysChanged,bool NeedsInput)
+{
+    // Do not expose live session identifiers in the scene summary or stored presets.
+    internal string? PictureToken {get;init;}
+}
 public sealed partial class Link
 {
     SceneReview? review;
@@ -57,6 +61,8 @@ public sealed partial class Link
             bool f=role=="S1"?send:receive, r=role=="S1"?receive:send;
             if (samePlatform && f!=r) lines.Add("键鼠 · 同系统仅支持双向跨屏，跳过单向设置");
             else if (f==forward && r==reverse) lines.Add("键鼠 · 保持"+keys);
+            else if ((f || r) && externalInput) lines.Add("键鼠 · Deskflow 正在运行，保留现有设置");
+            else if ((f || r) && recovery!="") lines.Add("键鼠 · 正在恢复桌面，保留现有设置");
             else if (pictureControl || !Mutual && (intent!="" && edge=="" || reverseRequest!="" && !macEdge || request!=""))
                 lines.Add("键鼠 · 有独立控制请求或会话，跳过");
             else if ((f || r) && (!canShare || desk==null || releasePending ||
@@ -67,6 +73,12 @@ public sealed partial class Link
                 change=true;
                 string before=forward && reverse ? "双向" : !forward && !reverse ? "关闭" :
                     (role=="S1" ? forward : reverse) ? "发送" : "接收";
+                if(picture!=null){
+                    if(sharedPicture || receivingPicture) lines.Add("画中画 · 保留画面，释放已按下的键和鼠标按钮");
+                    else if(!picture.Live) lines.Add("画中画 · 保留待确认的请求");
+                    else if(f && r && PictureAllowed) lines.Add("画中画 · 保留画面，双方键鼠就绪后可点击操作");
+                    else lines.Add("画中画 · 保留画面，仅查看");
+                }
                 forward=f;
                 reverse=r;
                 lines.Add("跨屏键鼠 · "+before+" → "+keys+(keys=="关闭"?"":"，等待另一台电脑匹配"));
@@ -112,13 +124,15 @@ public sealed partial class Link
         if(cmd.Action=="previewScene" && selected!=null)
         {
             var plan=Preview(selected);
-            review=new(selected.Id,Guid.NewGuid().ToString("N"),plan.Summary,plan.KeysChanged,plan.KeysChanged && (plan.Forward || plan.Reverse));
+            review=new(selected.Id,Guid.NewGuid().ToString("N"),plan.Summary,plan.KeysChanged,plan.KeysChanged && (plan.Forward || plan.Reverse))
+                {PictureToken=plan.KeysChanged ? picture?.Token : null};
         }
         if(cmd.Action=="applyScene" && previous!=null && previous.Token==cmd.Value &&
             scenes.FirstOrDefault(s=>s.Id==previous.Id) is {} pick)
         {
             var plan=Preview(pick);
-            if(plan.Summary!=previous.Summary || plan.KeysChanged!=previous.KeysChanged)
+            if(plan.Summary!=previous.Summary || plan.KeysChanged!=previous.KeysChanged ||
+               plan.KeysChanged && previous.PictureToken!=picture?.Token)
             { sceneNotice="共享状态已变，请重新预览。"; return; }
             Replace(Current with {Sync=plan.Sync,AutoInput=plan.Forward,AutoReverse=plan.Reverse});
             if(plan.KeysChanged)

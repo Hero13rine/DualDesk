@@ -16,6 +16,7 @@
     <Compile Include="../../Windows/HD.cs" Link="HD.cs" />
     <PackageReference Include="TurboJpeg.Wrapper.Native.win-x64" Version="3.2.1.4" />
     <PackageReference Include="Vortice.Direct3D11" Version="3.8.3" />
+    <InternalsVisibleTo Include="DualDeskWindowsTests" />
     <ProjectReference Include="../Core/Core.csproj"/>
     <EmbeddedResource Include="../../Assets/AppIcon.ico" LogicalName="DualDesk.AppIcon.ico"/>
   </ItemGroup>

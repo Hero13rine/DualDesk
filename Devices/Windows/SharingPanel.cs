@@ -40,7 +40,7 @@ sealed partial class Dashboard
         string id=peer.Id;
         Border Feature(string symbol,string title,string note,bool on,bool enabled,Action<bool> change)
         {
-            var line=new DockPanel { Margin=new Thickness(13,10,13,10),MinHeight=42 };
+            var line=new DockPanel { Margin=new Thickness(11,7,11,7),MinHeight=42 };
             var toggle=new ToggleButton { Template=SwitchTemplate,IsChecked=on,IsEnabled=enabled,
                 VerticalAlignment=VerticalAlignment.Center,ToolTip=title };
             AutomationProperties.SetName(toggle,title);
@@ -65,11 +65,13 @@ sealed partial class Dashboard
         bool mac=peer.AutoInput || s.Edge!="";
         bool win=peer.AutoReverse || s.MacEdge;
         bool both=peer.AutoInput && peer.AutoReverse;
+        var top=new UniformGrid { Columns=s.FileClipboard==null ? 1:2 };
+        rows.Children.Add(top);
         if(s.CanShare)
         {
             string note=s.Shared ? (s.Across ? "正在使用 "+s.DeviceTitle()+" 的键鼠" : s.OnMac ? "正在使用本机的键鼠 · Esc 停止" :
-                "已就绪 · 任一边都能主动跨屏") : both ? "等待另一台电脑开启共享" : "两台电脑都能用自己的键鼠跨屏操作";
-            rows.Children.Add(Feature("\uE765","键鼠共享",note,both,
+                "双向就绪") : both ? "等待另一台电脑开启共享" : "沿接缝跨屏";
+            top.Children.Add(Feature("\uE765","键鼠共享",note,both,
                 both || s.Board!=null && (!s.InputWanted || s.Edge!="") && (s.ReverseRequest=="" || s.MacEdge),
                 on=>link.Run(new(on?"shareKeys":"stopKeys","",id))));
             if(!both && (mac || win))
@@ -78,8 +80,14 @@ sealed partial class Dashboard
         }
         else if(s.InputAvailable)
         {
-            rows.Children.Add(Feature("\uE765","键鼠共享","旧版设备 · 使用 Mac 键鼠",mac || win,true,
+            top.Children.Add(Feature("\uE765","键鼠共享","旧版设备 · 使用 Mac 键鼠",mac || win,true,
                 on=>link.Run(new(on?"always":"stopKeys","",id))));
+        }
+        if(s.FileClipboard is {} files){
+            bool on=files.Copy || files.Paste;
+            string note=on ? ClipboardFilesStatus(files).Replace("文件剪贴板 · ","") : "粘贴时传输文件";
+            top.Children.Add(Feature("\uE8B7","文件剪贴板",note,on,true,
+                enable=>link.Run(new("fileClipboard",enable?"both":"off",id))));
         }
         var clips=new UniformGrid { Columns=2 };
         foreach(string kind in new[]{"文本","图片"})

@@ -81,28 +81,80 @@ public sealed partial class Link
         }
     }
 
+    // The first frame of an idle round can arrive before our local input timer.
+    // Start exactly one read. The exchange consumes it even if local input wins.
+    internal sealed class RoundHeader
+    {
+        readonly byte[] bytes = new byte[2];
+        Task? pending;
+
+        public async Task Wait(Stream stream, SemaphoreSlim input, int milliseconds, CancellationToken ct)
+        {
+            if (input.Wait(0, ct)) return;
+            pending = stream.ReadExactlyAsync(bytes, ct).AsTask();
+            if (pending.IsCompleted) { await pending; return; }
+
+            using var wake = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            var local = input.WaitAsync(milliseconds, wake.Token);
+            if (await Task.WhenAny(pending, local) == pending)
+            {
+                // Cancellation only requests removal. Join the waiter before
+                // another round can signal it instead of the new input wait.
+                wake.Cancel();
+                try { await local; }
+                catch (OperationCanceledException) when (local.IsCanceled) { }
+                await pending;
+            }
+            else await local;
+        }
+
+        public async ValueTask<int> Read(Stream stream, CancellationToken ct)
+        {
+            if (pending is { } started)
+            {
+                pending = null;
+                await started;
+            }
+            else await stream.ReadExactlyAsync(bytes, ct);
+            return BinaryPrimitives.ReadUInt16BigEndian(bytes);
+        }
+    }
+
     // Bounded UTF-8 frames. TLS supplies ordering and integrity within a connection.
     sealed class Wire(SslStream stream)
     {
+        readonly RoundHeader header = new();
+        public Task WaitForInput(SemaphoreSlim input, int milliseconds, CancellationToken ct)
+            => header.Wait(stream, input, milliseconds, ct);
         public Stream Payload => stream;
+        public readonly PollCodec Polls=new();
+        public bool SentPoll,PeerPoll;
+        public bool CanPoll=>SentPoll && PeerPoll;
+        // Exchange is sequential per connection. The optional pending read
+        // owns only RoundHeader's two bytes, never this scratch space.
+        readonly byte[] control=new byte[8192+2];
         public async Task<string> Exchange(string value, CancellationToken ct, int limit = 512)
         {
-            var bytes = Encoding.UTF8.GetBytes(value);
-            byte[] size = new byte[2];
-            BinaryPrimitives.WriteUInt16BigEndian(size, checked((ushort)bytes.Length));
-            await stream.WriteAsync(size.Concat(bytes).ToArray(), ct);
-            await stream.ReadExactlyAsync(size, ct);
-            var n = BinaryPrimitives.ReadUInt16BigEndian(size);
-            if (n == 0 || n > limit) throw new InvalidDataException();
-            var buffer = new byte[n];
-            await stream.ReadExactlyAsync(buffer, ct);
-            return Encoding.UTF8.GetString(buffer);
+            int length=Encoding.UTF8.GetByteCount(value);
+            if(length>control.Length-2)throw new InvalidDataException();
+            int used=length+2;
+            try{
+                BinaryPrimitives.WriteUInt16BigEndian(control,(ushort)length);
+                Encoding.UTF8.GetBytes(value,control.AsSpan(2));
+                await stream.WriteAsync(control.AsMemory(0,used),ct);
+                int n=await header.Read(stream,ct);
+                if(n==0 || n>limit || n>control.Length-2)throw new InvalidDataException();
+                used=Math.Max(used,n);
+                await stream.ReadExactlyAsync(control.AsMemory(0,n),ct);
+                return Encoding.UTF8.GetString(control,0,n);
+            }finally{Array.Clear(control,0,used);}
         }
         public async Task Duplex(ReadOnlyMemory<byte> send, Memory<byte> receive, CancellationToken ct)
         {
-            Task write = send.IsEmpty ? Task.CompletedTask : stream.WriteAsync(send,ct).AsTask();
-            Task read = receive.IsEmpty ? Task.CompletedTask : stream.ReadExactlyAsync(receive,ct).AsTask();
-            await Task.WhenAll(write,read);
+            if(send.IsEmpty){
+                if(!receive.IsEmpty)await stream.ReadExactlyAsync(receive,ct);
+            }else if(receive.IsEmpty)await stream.WriteAsync(send,ct);
+            else await Task.WhenAll(stream.WriteAsync(send,ct).AsTask(),stream.ReadExactlyAsync(receive,ct).AsTask());
         }
         public async Task Match(string value, CancellationToken ct)
         {
@@ -110,6 +162,44 @@ public sealed partial class Link
         }
     }
 
+    // Picture and clipboard slices use the same optional cancellation byte.
+    // Once announced, a block must be fully drained even after local revocation.
+    const int PayloadBlock=65536;
+    static readonly byte[] more=[1], aborted=[0];
+
+    internal static async Task WriteBlocks(Stream stream,ReadOnlyMemory<byte> frame,bool canAbort,
+        Func<bool> authorized,CancellationToken ct)
+    {
+        while (!frame.IsEmpty)
+        {
+            if (!authorized())
+            {
+                if (!canAbort) throw new OperationCanceledException();
+                await stream.WriteAsync(aborted,ct);
+                return;
+            }
+            int n=Math.Min(PayloadBlock,frame.Length);
+            if (canAbort) await stream.WriteAsync(more,ct);
+            await stream.WriteAsync(frame[..n],ct);
+            frame=frame[n..];
+        }
+    }
+
+    internal static async Task<bool> ReadBlocks(Stream stream,Memory<byte> frame,bool canAbort,CancellationToken ct)
+    {
+        if (!canAbort) { await stream.ReadExactlyAsync(frame,ct); return true; }
+        var flag=new byte[1];
+        while (!frame.IsEmpty)
+        {
+            await stream.ReadExactlyAsync(flag,ct);
+            if (flag[0]==0) return false;
+            if (flag[0]!=1) throw new InvalidDataException();
+            int n=Math.Min(PayloadBlock,frame.Length);
+            await stream.ReadExactlyAsync(frame[..n],ct);
+            frame=frame[n..];
+        }
+        return true;
+    }
     async Task Session(TcpClient client, Peer? expected, CancellationTokenSource? attempt, string placement = "")
     {
         bool outgoing = attempt != null;
@@ -172,6 +262,7 @@ public sealed partial class Link
                 Activate(client, remote);
             }
         }
+        bool interrupted=false;
         try
         {
             // Older peers safely answer an unknown permission query with "unsupported".
@@ -190,33 +281,48 @@ public sealed partial class Link
                     Publish();
                 }
             }
+            var budget=new TransferBudget();
             while (true)
             {
                 int wait;
-                bool interruptible;
+                bool interruptible, idleShared;
                 lock (gate)
                 {
                     bool sharingInput=sharedToken!="" || session!="" || reverseToken!="";
                     bool pace=sharedToken!="" ? owner=="" || owner==role : reverseToken!="" ? role=="R1" : role=="S1";
                     bool live=picture?.Live==true;
                     interruptible=live || sharingInput;
-                    wait=live ? PictureWait() : sharingInput ? (pace ? 32 : 0) :
+                    // The remote drag has no input owner. Let either end wake
+                    // the round on motion or approval instead of sleeping at the receiver.
+                    idleShared=sharedToken!="" && !live && (SharedIdle || DragActive);
+                    // WaitForInput wakes on either peer's first event. Only
+                    // slow the empty heartbeat, never active input or payloads.
+                    bool quiet=idleShared && !DragActive && job==null && picture==null && display==null &&
+                        pendingSwitch==null && phase=="" && !dirty && !restore && probe=="";
+                    // Only a completed block earns an immediate next round.
+                    // Keep picture pacing and never spin on a pending offer.
+                    bool moreFile=budget.FileAdvanced && !live && job?.View.Phase is "send" or "receive";
+                    wait=queued!=null || partialClip!=null || moreFile ? 0 : live ? PictureWait() : quiet ? 160 : sharingInput ? (pace ? 32 : 0) :
                         job?.View.Phase is "send" or "receive" ? 16 : supported ? 250 : 1800;
                 }
                 if (!interruptible) await Task.Delay(wait,lifetime.Token);
-                else if (wait>0) await inputReady.WaitAsync(wait,lifetime.Token);
+                else if (wait>0 && !idleShared) await inputReady.WaitAsync(wait,lifetime.Token);
                 using var heartbeat = CancellationTokenSource.CreateLinkedTokenSource(lifetime.Token);
                 heartbeat.CancelAfter(5000);
+                if (idleShared && wait>0)
+                    await wire.WaitForInput(inputReady,wait,heartbeat.Token);
                 var roundStart=System.Diagnostics.Stopwatch.GetTimestamp();
                 pictureDataThisRound=false;
-                await CheckPermissions(client, wire, heartbeat.Token);
-                if (supported) await ShareRound(client,wire,heartbeat.Token);
-                lock (gate) fastPictureRound=pictureDataThisRound &&
-                    System.Diagnostics.Stopwatch.GetElapsedTime(roundStart).TotalMilliseconds<35;
+                var poll=await CheckPermissions(client,wire,heartbeat.Token);
+                if(supported)await ShareRound(client,wire,budget,poll,heartbeat.Token);
+                var elapsed=System.Diagnostics.Stopwatch.GetElapsedTime(roundStart).TotalMilliseconds;
+                budget.Finish(elapsed);
+                lock (gate) if(active==client)fastPictureRound=pictureDataThisRound && elapsed<35;
             }
         }
         catch(Exception error)
         {
+            interrupted=error is IOException or SocketException or OperationCanceledException;
             lock(gate) if(active==client) NoteStop(error switch {
                 OperationCanceledException=>"连接响应超时",
                 EndOfStreamException=>"另一台电脑关闭了连接",
@@ -229,6 +335,8 @@ public sealed partial class Link
         {
             lock (gate) if (active == client)
             {
+                if(interrupted)RememberInterruptedSend();
+                else interruptedSend=null;
                 ResetSharing();
                 active = null;
                 online = "";
@@ -243,32 +351,55 @@ public sealed partial class Link
 
     // A one-shot permission check is informational only. It never starts a session.
     // Pair one query with one reply per round on this specific ordered TLS stream.
-    async Task CheckPermissions(TcpClient client, Wire wire, CancellationToken ct)
+    async Task<Poll?> CheckPermissions(TcpClient client, Wire wire, CancellationToken ct)
     {
         string request;
         long version;
         bool updated;
         string packet="";
+        bool canPoll=wire.CanPoll;
+        Offer? offer=null;
         lock (gate)
         {
-            if (active != client) return;
+            if (active != client) return null;
             request = probe;
             version = revision;
             updated=modern;
             if (updated && dirty)
             {
-                packet=JsonSerializer.Serialize(new DeskUpdate(monitors,desk?.Key ?? "",desk?.Shift,identify,edit,!Mutual && Current.AutoInput && Current.Grants?.Contains(InputGrant)==true,desk?.FitSide ?? "",DisplayState(),DisplayPacket(),LocalScreen()))+"\n";
+                var update=new DeskUpdate(monitors,desk?.Key ?? "",desk?.Shift,identify,edit,!Mutual && Current.AutoInput && Current.Grants?.Contains(InputGrant)==true,desk?.FitSide ?? "",DisplayState(),DisplayPacket(),LocalScreen(),LocalFileClipboard(),true);
+                packet=JsonSerializer.Serialize(update)+"\n";
+                // Keep the existing 8192-byte bound even at the largest
+                // supported layout. An omitted capability uses the old path.
+                if(Encoding.UTF8.GetByteCount(packet)+Encoding.UTF8.GetByteCount(request)+6>8192)
+                    packet=JsonSerializer.Serialize(update with {Poll=false})+"\n";
+                else wire.SentPoll=true;
                 dirty=false;
             }
+            // Only coalesce a plain ping when neither an update nor local
+            // clipboard bytes are pending. Confirm both capabilities first.
+            else if(updated && canPoll && request=="" && !restore && queued==null && partialClip==null)
+                offer=LocalOffer(null,wire.Polls);
         }
-        string remote = await wire.Exchange(packet+(request == "" ? "ping" : "check/" + request),ct,updated ? 8192 : 512);
+        string body=offer==null ? packet+(request==""?"ping":"check/"+request) :
+            wire.Polls.Encode(offer);
+        string remote=await wire.Exchange(body,ct,updated ? 8192:512);
+        if(wire.Polls.Decode(remote,canPoll) is {} peer){
+            if(offer!=null){
+                lock(gate)if(active==client)IdleProgress();
+                return new(offer,peer);
+            }
+            // Crossed a permission check, update or clipboard announcement.
+            // Both ends now use the original reply and fresh share offers.
+            remote="ping";
+        }
         int split=remote.IndexOf('\n');
         if (updated && split>0)
         {
             lock(gate)
             {
-                if (active!=client) return;
-                ReadDesk(remote[..split]);
+                if (active!=client) return null;
+                wire.PeerPoll|=ReadDesk(remote[..split]);
             }
             remote=remote[(split+1)..];
         }
@@ -281,18 +412,23 @@ public sealed partial class Link
                 .FirstOrDefault(g => g == intent);
             lock (gate)
             {
-                if (active != client) return;
+                if (active != client) return null;
                 var grants = registry.Peers.Single(p => p.Id == online).Grants ?? [];
                 reply = known == null ? "unsupported" :
                     grants.Contains((known.StartsWith("发送", StringComparison.Ordinal) ? "接收" : "发送") + known[2..])
                     ? "allowed" : "denied";
             }
         }
+        if(reply!="unsupported")
+            lock(gate)if(active==client)IdleProgress();
         string result = await wire.Exchange(reply, ct);
-        if (request == "") return;
+        if (request == "") {
+            if(result=="pong")lock(gate)if(active==client)IdleProgress();
+            return null;
+        }
         lock (gate)
         {
-            if (client != active || version != revision) return;
+            if (client != active || version != revision) return null;
             probe = "";
             status = "上次核对 · " + request + (result switch {
                 "allowed" => "双方已允许",
@@ -302,6 +438,7 @@ public sealed partial class Link
             });
             Publish();
         }
+        return null;
     }
 
     async Task Negotiate(Wire wire, CancellationToken ct)
@@ -316,6 +453,10 @@ public sealed partial class Link
         waitForHint=false;
         active = client;
         online = remote;
+        if(interruptedSend is {} prior){
+            interruptedSend=prior.Device==remote && prior.Epoch==Current.Epoch && Now<prior.Until
+                ? prior with { Info=prior.Info with { Token=Guid.NewGuid().ToString("N") } } : null;
+        }
         if (interruptedFilePeer!=remote) fileMessage="";
         interruptedFilePeer="";
         paused = false;
@@ -376,8 +517,9 @@ public sealed partial class Link
                 if (window != adding || key != ticket || Now >= expires) throw new OperationCanceledException();
                 string[] sync=pairText ? ["发送文本","接收文本"] : [];
                 string[] grants=pairInput && pairReverse ? [..sync,SendInput,ReceiveInput] : pairInput ? [..sync,InputGrant] : pairReverse ? [..sync,ReverseGrant] : sync;
-                Save(new(remote, [.. registry.Peers, new(remote, label, address, epoch,
-                    Grants:grants, Placement:pairPlacement, AutoInput:pairInput, Sync:sync, AutoReverse:pairReverse)]));
+                var paired=new Peer(remote, label, address, epoch,
+                    Grants:grants, Placement:pairPlacement, AutoInput:pairInput, Sync:sync, AutoReverse:pairReverse);
+                Save(new(remote, [.. registry.Peers, pairAll ? TrustDevice(paired) : paired]));
                 EndAdd();
                 Activate(client, remote);
             }

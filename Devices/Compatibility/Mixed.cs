@@ -23,7 +23,7 @@ foreach(bool oldMac in new[]{true,false})
             sender:oldMac,receiver:oldMac ? null : new V1.InputSink(_=>true){Desktop=()=>(1280,800)});
         bool newMac=same ? oldMac : !oldMac;
         using var two=new Link(Path.Combine(root.FullName,"new"),IPAddress.Loopback,"new",49722,49721,
-            sender:newMac,receiver:!newMac ? new InputSink(_=>true){Desktop=()=>(1280,800)} : null,
+            sender:newMac,macPicture:true,samePicture:true,receiver:!newMac ? new InputSink(_=>true){Desktop=()=>(1280,800)} : null,
             capture:_=>throw new Exception("old client triggered capture"));
         const string screen="""[{"Key":"one","X":0,"Y":0,"W":1280,"H":800}]""";
         one.Run(new("screens",screen));
@@ -36,7 +36,7 @@ foreach(bool oldMac in new[]{true,false})
         one.Run(new("yes","",one.View().Ticket));
         two.Run(new("yes","",two.View().Ticket));
         await Wait(()=>one.View().CanShare==!same && two.View().CanShare==!same && one.View().Board!=null && two.View().Board!=null);
-        if(two.View().CanPicture || two.View().CanFiles || two.View().Handoff!=null)
+        if(two.View().CanPicture || two.View().CanFiles || two.View().AutoReceive!=null || two.View().Handoff!=null)
             throw new Exception("advertised unsupported features");
         foreach(var kind in new[]{"文本","图片"})
         {
@@ -48,6 +48,16 @@ foreach(bool oldMac in new[]{true,false})
         one.Received+=item=>received=item.Data.SequenceEqual(new byte[]{1,2,3});
         two.Run(new("copy","发送文本",two.View().Sharing["发送文本"],[1,2,3]));
         await Wait(()=>received);
+        byte[] image=new byte[128*1024+17];
+        new Random(33).NextBytes(image);
+        int images=0;
+        one.Received+=item=>{if(item.Direction=="接收图片" && image.SequenceEqual(item.Data))Interlocked.Increment(ref images);};
+        two.Received+=item=>{if(item.Direction=="接收图片" && image.SequenceEqual(item.Data))Interlocked.Increment(ref images);};
+        one.Run(new("copy","发送图片",one.View().Sharing["发送图片"],image));
+        await Wait(()=>images==1);
+        two.Run(new("copy","发送图片",two.View().Sharing["发送图片"],image));
+        await Wait(()=>images==2);
+        Console.WriteLine("PASS preview.1 bidirectional contiguous image fallback");
         if(same)
         {
             two.Run(new("shareKeys","",one.View().Id));

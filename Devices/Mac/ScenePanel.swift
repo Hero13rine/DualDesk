@@ -11,7 +11,7 @@ struct ScenePlan:Decodable {
 struct ScenePanel:View {
     final class Editor:ObservableObject {
         @Published var draft=LocalScene()
-        @Published var open=false
+        @Published var open=true
         @Published var deleting=""
     }
     @StateObject private var editor=Editor()

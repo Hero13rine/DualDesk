@@ -41,15 +41,23 @@ struct Crossing {
     var map:DesktopMap?
     var point = CGPoint.zero
     var panel = CGRect.zero
+    // The legacy route and Dock/menu hover cleanup keep their old inset.
     let inset: CGFloat = 12
+    var returnPoint: CGPoint?
     // Suppress ordinary edge moves. Only retire a system hover when we
     // entered from outside this work area or hit its Dock/menu bar.
     func finishSystemHover(_ event:CGEvent, from:CGPoint, reserved:NSEdgeInsets) -> Bool {
         let visible = CGRect(x:display.minX+reserved.left,y:display.minY+reserved.top,
                              width:display.width-reserved.left-reserved.right,
                              height:display.height-reserved.top-reserved.bottom)
-        let p = event.location
-        if visible.contains(from) && visible.contains(p) { return false }
+        // Quartz can report the exclusive max edge. Only the Dock or menu
+        // bar requires a hover exit, never an ordinary display boundary.
+        func clipped(_ p:CGPoint) -> CGPoint {
+            CGPoint(x:min(display.maxX-1,max(display.minX,p.x)),
+                    y:min(display.maxY-1,max(display.minY,p.y)))
+        }
+        let p = clipped(event.location)
+        if visible.contains(clipped(from)) && visible.contains(p) { return false }
         // Retiring a menu-bar hover must not pull the cursor off a side edge.
         func adjust(_ value:CGFloat, _ low:CGFloat, _ high:CGFloat) -> CGFloat {
             if value < low { return low + inset }
@@ -62,7 +70,8 @@ struct Crossing {
         event.setIntegerValueField(.mouseEventDeltaY,value:0)
         return true
     }
-    var position: String {
+    var position: String { command("move") }
+    func command(_ kind:String) -> String {
         if let map {
             var bounds=map.bounds
             var point=self.point
@@ -75,14 +84,15 @@ struct Crossing {
             func normalize(_ v:CGFloat,_ length:CGFloat)->Int {
                 min(65535,max(0,Int(((floor(v)+0.5)*65536/length).rounded(.down))))
             }
-            return "move,\(normalize(point.x-bounds.minX,bounds.width)),\(normalize(point.y-bounds.minY,bounds.height))"
+            return "\(kind),\(normalize(point.x-bounds.minX,bounds.width)),\(normalize(point.y-bounds.minY,bounds.height))"
         }
         let progress = depth / ((edge.horizontal ? size.width : size.height)-1)
         let axis = edge.sign > 0 ? progress : 1-progress
         let (x,y) = edge.horizontal ? (axis,fraction) : (fraction,axis)
-        return "move,\(Int((x*65535).rounded())),\(Int((y*65535).rounded()))"
+        return "\(kind),\(Int((x*65535).rounded())),\(Int((y*65535).rounded()))"
     }
     var landing: CGPoint {
+        if let returnPoint { return returnPoint }
         let x = display.minX + 2 + fraction * (display.width-4)
         let y = display.minY + 2 + fraction * (display.height-4)
         switch edge {
@@ -150,6 +160,29 @@ private final class InputLoop {
     }
 }
 
+// Used only by the input loop. Startup and workspace notifications still
+// check every bundle immediately. Object identity avoids PID reuse.
+struct DeskflowScan<App:AnyObject> {
+    private var previous=[App]()
+    private var unresolved=[App]()
+    private var refreshAt=0.0
+
+    mutating func occupied(_ apps:[App],now:Double,match:(App)->Bool?)->Bool {
+        if now<refreshAt && apps.elementsEqual(previous,by:{ $0 === $1 }) {
+            return unresolved.contains {match($0)==true}
+        }
+        previous=[]
+        unresolved.removeAll(keepingCapacity:true)
+        for app in apps {
+            guard let found=match(app) else {unresolved.append(app);continue}
+            if found {return true}
+        }
+        previous=apps
+        refreshAt=now+1
+        return false
+    }
+}
+
 final class EdgeControl {
     private var origin: ReturnOrigin?
     var send: ((String,String,String)->Void)?
@@ -166,11 +199,49 @@ final class EdgeControl {
     // pointer before enabling the keyboard tap, including a deferred Dock entry.
     private let ownership = NSLock()
     private var pictureOwner = ""
+    private var fileOwner = ""
+    private var afterFile:Double=0
+    private var pinned:PinnedDrag?
+    private var lead=DragLead()
+    private var fileRoutes=[DragSeam]()
+    // Arm once per local movement, before AppKit reads the drag pasteboard.
+    private var dragOrigin:CGPoint?
+    var onFileDrag:(()->Void)?
+    private var returnOffer:DragView?
+    private var canReturn=false
+    // Only the input loop mutates the accumulated return position.
+    private var returnCandidate:CGPoint?
+    private var returnDisplay:CGRect?
+    private var returnEdge:ScreenEdge?
+    private var returnCancelled=false
+    func filePosition(_ id:String)->CGPoint? {
+        ownership.withLock {fileOwner==id ? pinned?.position:nil}
+    }
+    func claimFile(_ id:String,_ track:PinnedDrag)->Bool {
+        guard !IsSecureEventInputEnabled() else {return false}
+        return ownership.withLock {
+            guard !edgeReserved,pictureOwner.isEmpty,fileOwner.isEmpty else {return false}
+            fileOwner=id
+            pinned=track
+            pinned?.advance(lead.offset(for:track.seam))
+            lead=DragLead()
+            return true
+        }
+    }
+    func releaseFile(_ id:String) {
+        ownership.withLock {
+            if fileOwner==id {
+                fileOwner=""
+                pinned=nil
+                afterFile=ProcessInfo.processInfo.systemUptime+0.25
+            }
+        }
+    }
     private var edgeReserved = false
     func claimPicture(_ id:String)->Bool {
         guard !IsSecureEventInputEnabled() else { return false }
         return ownership.withLock {
-            guard !edgeReserved, pictureOwner.isEmpty else { return false }
+            guard !edgeReserved, fileOwner.isEmpty, pictureOwner.isEmpty else { return false }
             pictureOwner=id
             return true
         }
@@ -180,7 +251,7 @@ final class EdgeControl {
     }
     private func reserveEdge()->Bool {
         ownership.withLock {
-            guard pictureOwner.isEmpty, !edgeReserved else { return false }
+            guard pictureOwner.isEmpty, fileOwner.isEmpty, ProcessInfo.processInfo.systemUptime>=afterFile, !edgeReserved else { return false }
             edgeReserved=true
             return true
         }
@@ -199,8 +270,13 @@ final class EdgeControl {
     private var sharedPeer = ""
     deinit { stop() }
     private var lastPulse = 0.0
+    private var deskflowScan=DeskflowScan<NSRunningApplication>()
+    private static func isDeskflow(_ app:NSRunningApplication)->Bool? {
+        guard let url=app.bundleURL else {return nil}
+        return url.lastPathComponent=="Deskflow.app" && !app.isTerminated
+    }
     static var deskflow: Bool {
-        NSWorkspace.shared.runningApplications.contains { !$0.isTerminated && $0.bundleURL?.lastPathComponent == "Deskflow.app" }
+        NSWorkspace.shared.runningApplications.contains { isDeskflow($0)==true }
     }
     static func permissionProblem(prompt: Bool) -> String? {
         if deskflow { return "请先退出 Mac 上的 Deskflow，避免两个程序同时接管边缘。" }
@@ -221,6 +297,12 @@ final class EdgeControl {
             },userInfo:Unmanaged.passUnretained(self).toOpaque())
     }
     func update(_ s: StateData) {
+        ownership.withLock {
+            fileRoutes=s.FileDrag?.CanStart==true ? (s.FileDrag?.Routes ?? []):[]
+            if fileRoutes.isEmpty {lead=DragLead();dragOrigin=nil}
+            canReturn=s.Shared==true && s.FileDrag?.ReturnEnabled==true
+            returnOffer=canReturn && s.Across==true && s.FileDrag?.Incoming?.Returning==true ? s.FileDrag?.Incoming:nil
+        }
         guard !s.InputSession.isEmpty else { stop(); lastToken = ""; return }
         if lastToken == s.InputSession { return }
         lastToken = s.InputSession
@@ -252,7 +334,7 @@ final class EdgeControl {
             }
         }
         lastLocal = CGEvent(source:nil)?.location ?? .zero
-        motion = tap([.mouseMoved])
+        motion = tap([.mouseMoved,.leftMouseDown,.leftMouseDragged,.leftMouseUp])
         controls = tap([.leftMouseDown,.leftMouseUp,.rightMouseDown,.rightMouseUp,.leftMouseDragged,
                         .rightMouseDragged,.otherMouseDown,.otherMouseUp,.otherMouseDragged,
                         .scrollWheel])
@@ -279,7 +361,8 @@ final class EdgeControl {
         let now = ProcessInfo.processInfo.systemUptime
         guard now-lastPulse < 1, let motion, CGEvent.tapIsEnabled(tap:motion),
               let controls, let keyboard, crossing == nil || (CGEvent.tapIsEnabled(tap:controls) && CGEvent.tapIsEnabled(tap:keyboard)),
-              !Self.deskflow else { cancel("跨屏被中断或检测到 Deskflow，已交还本机。"); return }
+              !deskflowScan.occupied(NSWorkspace.shared.runningApplications,now:now,match:Self.isDeskflow)
+        else { cancel("跨屏被中断或检测到 Deskflow，已交还本机。"); return }
         guard checkSecureInput(IsSecureEventInputEnabled()) else { return }
         if crossing == nil { cursor.restore() }
         lastPulse = now
@@ -293,8 +376,12 @@ final class EdgeControl {
             return
         }
         crossing = entry
-        emit("enter,0,0")
-        emit(entry.position)
+        if sharedPeer.isEmpty {
+            emit("enter,0,0")
+            emit(entry.position)
+        } else {
+            emit(entry.command("enterAt"))
+        }
         if motion != nil { redraw = CursorRedraw.schedule(on:entry.display) }
     }
     private func restore(returnEvent: CGEvent? = nil) {
@@ -318,6 +405,10 @@ final class EdgeControl {
         }
         cursor.restore()
         crossing = nil
+        returnCandidate=nil
+        returnDisplay=nil
+        returnEdge=nil
+        returnCancelled=false
         ownership.withLock { edgeReserved=false }
         pressed.removeAll()
         modifiers.removeAll()
@@ -329,6 +420,8 @@ final class EdgeControl {
         releaseInput()
     }
     private func releaseInput() {
+        deskflowScan=DeskflowScan()
+        ownership.withLock {dragOrigin=nil;lead=DragLead()}
         restore()
         for port in [motion,controls,keyboard].compactMap({$0}) { CFMachPortInvalidate(port) }
         origin = nil
@@ -346,6 +439,7 @@ final class EdgeControl {
         else { send?("endInput","",token) }
     }
     #if TRIAL
+    func replayFileRoutes(_ routes:[DragSeam]) {fileRoutes=routes}
     // No system taps or pointer changes in an isolated replay.
     func replay(_ type:CGEventType, _ e:CGEvent, display:CGRect, remote:CGSize, shared:Bool=false) -> Bool {
         sharedPeer = shared ? "peer" : ""
@@ -355,8 +449,43 @@ final class EdgeControl {
     #endif
     private func entrance(_ p:CGPoint,_ d:CGPoint,_ previous:CGPoint)->Crossing? {
         let live = { CGEvent(source:nil)?.location ?? previous }
-        if let board { return board.entrance(p,d,using:routes,livePosition:live) }
+        if let board { return board.entrance(p,d,using:routes,previous:previous,livePosition:live) }
         return side.entrance(p,d,displays:displays,remote:size,livePosition:live)
+    }
+    private func returnPosition(_ delta:CGPoint,_ route:Crossing)->(String,CGPoint)? {
+        let (enabled,offer)=ownership.withLock {(canReturn,returnOffer)}
+        guard !returnCancelled,enabled,buttons==[1],modifiers.isEmpty,pressed.isEmpty,let board else {
+            returnCandidate=nil
+            return nil
+        }
+        // Keep the excess movement while Explorer is recognizing its drag.
+        // This alone never authorizes a return or posts input to the Mac.
+        if returnCandidate==nil {
+            var probe=route
+            if probe.move(delta,dragging:false) {
+                returnEdge=probe.edge
+                returnDisplay=probe.display
+                returnCandidate=probe.landing
+            } else if let offer,let display=board.Source.first(where:{$0.Key==offer.Point.Screen}) {
+                returnEdge=route.edge
+                returnDisplay=display.rect
+                returnCandidate=offer.Point.point
+            }
+        } else if let r=returnDisplay,let p=returnCandidate {
+            let next=CGPoint(x:p.x+delta.x,y:p.y+delta.y)
+            if let side=returnEdge,side.sign*(side.horizontal ? next.x:next.y)>=side.boundary(r) {
+                returnCandidate=nil
+                if let offer {
+                    returnCancelled=true
+                    send?("dragCancel",offer.File.Token,session)
+                }
+                return nil
+            }
+            returnCandidate=CGPoint(x:min(r.maxX-1,max(r.minX,next.x)),y:min(r.maxY-1,max(r.minY,next.y)))
+        }
+        guard let offer,let p=returnCandidate,
+              board.Source.contains(where:{$0.Key==offer.Point.Screen && $0.rect.contains(p)}) else {return nil}
+        return (offer.File.Token,p)
     }
     private func handle(_ type:CGEventType,_ e:CGEvent) -> Bool {
         guard !session.isEmpty else { return false }
@@ -378,6 +507,34 @@ final class EdgeControl {
             self.origin = nil
         }
         let delta = CGPoint(x:Int(e.getIntegerValueField(.mouseEventDeltaX)),y:Int(e.getIntegerValueField(.mouseEventDeltaY)))
+        if crossing==nil && (type == .leftMouseDown || type == .leftMouseDragged || type == .leftMouseUp) {
+            // Keep the OS pasteboard, drop callbacks and cancel semantics.
+            // Never send a local drag image across the source screen.
+            ownership.withLock {
+                if type != .leftMouseDragged {
+                    lead=DragLead()
+                    dragOrigin=type == .leftMouseDown && !fileRoutes.isEmpty ? e.location:nil
+                    if type == .leftMouseDown {return}
+                }
+                guard let pin=pinned?.pin else {
+                    if type == .leftMouseDragged && !fileRoutes.isEmpty {
+                        let p=e.location
+                        lead.sample(p,delta,routes:fileRoutes)
+                        if let start=dragOrigin,
+                           abs(p.x-start.x)+abs(p.y-start.y)>5 || fileRoutes.contains(where:{$0.atEdge(p)}) {
+                            dragOrigin=nil
+                            onFileDrag?()
+                        }
+                    }
+                    return
+                }
+                if type == .leftMouseDragged { pinned?.advance(delta) }
+                e.location=pin
+                e.setIntegerValueField(.mouseEventDeltaX,value:0)
+                e.setIntegerValueField(.mouseEventDeltaY,value:0)
+            }
+            return false
+        }
         guard var route = crossing else {
             let previous = lastLocal
             if type == .mouseMoved { lastLocal = e.location }
@@ -394,16 +551,10 @@ final class EdgeControl {
                 CGEvent.tapEnable(tap:keyboard,enable:true)
                 CGEvent.tapEnable(tap:controls,enable:true)
                 guard CGEvent.tapIsEnabled(tap:controls), CGEvent.tapIsEnabled(tap:keyboard) else { cancel("无法接管，已停止跨屏。"); return false }
-                if entry.finishSystemHover(e,from:previous,reserved:reserved) {
-                    CFRunLoopPerformBlock(CFRunLoopGetCurrent(),CFRunLoopMode.defaultMode.rawValue) { [weak self] in
-                        guard let self, !self.session.isEmpty else { return }
-                        self.enter(entry)
-                    }
-                    return false
-                }
             }
+            let retireHover = controls != nil && entry.finishSystemHover(e,from:previous,reserved:reserved)
             enter(entry)
-            return true
+            return !retireHover
         }
         switch type {
         case .mouseMoved,.leftMouseDragged,.rightMouseDragged,.otherMouseDragged:
@@ -411,6 +562,11 @@ final class EdgeControl {
             // the initial press. Emergency stop and disconnect remain immediate.
             let held = !buttons.isEmpty || !modifiers.isEmpty || !pressed.isEmpty ||
                 !e.flags.intersection([.maskShift,.maskControl,.maskAlternate,.maskCommand]).isEmpty
+            if let (token,p)=returnPosition(delta,route) {
+                emit("carry:\(token),\(Int(floor(p.x))),\(Int(floor(p.y)))")
+                return true
+            }
+            if returnCancelled {return true}
             let back = route.move(delta,dragging:held)
             crossing = route
             if back {
@@ -425,6 +581,15 @@ final class EdgeControl {
                 (type == .leftMouseDown || type == .leftMouseUp ? 1 : 2)
             guard !other || extended && (3...5).contains(button) else { return true }
             let down = type == .leftMouseDown || type == .rightMouseDown || type == .otherMouseDown
+            if type == .leftMouseUp,let (token,p)=returnPosition(.zero,route) {
+                emit("drop:\(token),\(Int(floor(p.x))),\(Int(floor(p.y)))")
+                route.returnPoint=p
+                crossing=route
+                restore()
+                return true
+            }
+            returnCandidate=nil
+            returnCancelled=false
             if down { buttons.insert(button) } else { buttons.remove(button) }
             emit("button,\(button),\(down ? 1 : 0)")
         case .scrollWheel:

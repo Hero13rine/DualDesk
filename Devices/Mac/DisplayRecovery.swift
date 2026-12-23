@@ -108,6 +108,12 @@ struct SignalCheck {
         }
         return SignalCheck(samples:history)
     }
+    // A canceled check must not publish an acknowledgement for a later lease.
+    static func beforeRelease(_ permit:DisplayPermit,restore:()->Bool,verify:()->SignalCheck?)->SignalCheck? {
+        guard permit.active,restore(),permit.active else {return nil}
+        let result=verify()
+        return permit.active ? result:nil
+    }
     static func verify(_ id:UInt32, before:ModeBackup?, permit:DisplayPermit)->SignalCheck? {
         probe(valid:{permit.active},wait:{Thread.sleep(forTimeInterval:0.45)},read:{
             guard isHKC(id),CGDisplayIsAsleep(id)==0,transport()==DeskProfile.transportName else {return .unavailable}

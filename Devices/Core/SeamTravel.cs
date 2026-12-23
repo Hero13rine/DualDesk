@@ -56,12 +56,12 @@ public sealed class SeamTravel(Desk board)
         for(int i=0;i<n;i++)
         {
             ax+=Math.Abs(dx); ay+=Math.Abs(dy);
-            if(ax>=n) { ax-=n; if(Step(Math.Sign(dx),0,held)) return true; }
-            if(ay>=n) { ay-=n; if(Step(0,Math.Sign(dy),held)) return true; }
+            if(ax>=n) { ax-=n; if(Step(Math.Sign(dx),0,held,n-i-1,n,Math.Abs(dx))) return true; }
+            if(ay>=n) { ay-=n; if(Step(0,Math.Sign(dy),held,n-i-1,n,Math.Abs(dy))) return true; }
         }
         return false;
     }
-    bool Step(int dx,int dy,bool held)
+    bool Step(int dx,int dy,bool held,int remaining,int steps,int distance)
     {
         int nx=x+dx,ny=y+dy;
         if(!Inside(current!,nx,ny))
@@ -72,7 +72,14 @@ public sealed class SeamTravel(Desk board)
                 if(held) return false;
                 var win=windows.FirstOrDefault(r=>Inside(r,nx,ny));
                 if(win==null || !Safe(current!,win,dx!=0?y:x,dx!=0)) return false;
-                ReturnPoint=Local(win,nx+dx*8,ny+dy*8);
+                // Convert the seam to native coordinates first so the safety
+                // margin stays local even with proportional screen alignment.
+                var edge=Local(win,nx,ny);
+                var native=board.Target[Array.IndexOf(windows,win)];
+                int limit=(dx!=0 ? native.W : native.H)-1;
+                double scale=(double)limit/Math.Max(1,(dx!=0 ? win.W : win.H)-1);
+                int inset=Math.Min(limit,Math.Clamp((int)Math.Round(remaining*distance*scale/steps),2,32));
+                ReturnPoint=new(edge.X+dx*inset,edge.Y+dy*inset);
                 current=null;
                 return true;
             }

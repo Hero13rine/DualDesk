@@ -8,6 +8,16 @@ final class SyntheticWindow: NSWindow {
 
 @main struct Trial {
     @MainActor static func recoveryTrial() throws {
+        func waits(_ samples:[[Int]?])->Int {
+            var index=0
+            OutputLease.settleOutput(read:{samples[min(index,samples.count-1)]},wait:{index+=1})
+            return index
+        }
+        precondition(waits([[75]])==4)
+        precondition(waits([nil,[60],[60],nil,[75]])==8)
+        precondition(waits([[60],[60],[75]])==6)
+        precondition(waits([nil])==10)
+        print("PASS HDMI return waits for stable output, resets on timing change or signal loss, bounded fallback")
         var reads:[SignalCheck.Reading]=[.hdmi,.unknown,.hdmi,.hdmi]
         let settled=SignalCheck.probe(valid:{true},wait:{},read:{reads.removeFirst()})
         precondition(settled?.stable==true && reads.isEmpty)
@@ -16,6 +26,18 @@ final class SyntheticWindow: NSWindow {
         precondition(unstable?.stable==false && reads.isEmpty)
         let canceled=DisplayPermit()
         precondition(SignalCheck.probe(valid:{canceled.active},wait:{canceled.cancel()},read:{.hdmi})==nil)
+        var order=[String]()
+        let returning=DisplayPermit()
+        let checked=SignalCheck.beforeRelease(returning,restore:{order.append("restore");return true},
+            verify:{order.append("read");return settled})
+        precondition(checked?.stable==true && order==["restore","read"])
+        precondition(SignalCheck.beforeRelease(returning,restore:{false},verify:{fatalError()})==nil)
+        precondition(SignalCheck.beforeRelease(returning,restore:{true},verify:{unstable})?.stable==false)
+        precondition(SignalCheck.beforeRelease(returning,restore:{returning.cancel();return true},verify:{fatalError()})==nil)
+        precondition(SignalCheck.beforeRelease(returning,restore:{fatalError()},verify:{fatalError()})==nil)
+        let duringRead=DisplayPermit()
+        precondition(SignalCheck.beforeRelease(duringRead,restore:{true},verify:{duringRead.cancel();return settled})==nil)
+        print("PASS HDMI release follows restore and readback, rejects failed restore, unstable input and stale callbacks")
         precondition(settled!.warning(restored:true)==nil)
         precondition(settled!.warning(restored:false) != nil)
         precondition(SignalCheck(samples:[.hdmi,.changed]).warning(restored:true)?.contains("变化")==true)
@@ -93,6 +115,19 @@ final class SyntheticWindow: NSWindow {
             NSEvent.keyEvent(with:.keyDown,location:.zero,modifierFlags:[],timestamp:0,windowNumber:w.windowNumber,
                              context:nil,characters:"",charactersIgnoringModifiers:"",isARepeat:false,keyCode:code)!
         }
+        pad.pictureArea=CGRect(x:0,y:0,width:1,height:1)
+        for _ in 0..<2 {
+            pad.updateTrackingAreas()
+            precondition(pad.trackingAreas.filter{$0.owner === pad &&
+                $0.options.contains([.cursorUpdate,.inVisibleRect,.mouseEnteredAndExited])}.count==1)
+        }
+        NSCursor.iBeam.push()
+        pad.cursorUpdate(with:click(200))
+        precondition(NSCursor.current == NSCursor.arrow)
+        NSCursor.pop()
+        precondition(commands.isEmpty)
+        pad.pictureArea=nil
+        print("PASS picture cursor update replaces I-beam with arrow without control or duplicate tracking")
         for reason in 0...2 {
             commands = []
             pad.bind(String(reason)) { commands.append($0 + $1) }
@@ -201,6 +236,18 @@ final class SyntheticWindow: NSWindow {
         pad.keyDown(with:key(0))
         precondition(commands.last=="inputleave,0,0" && !commands.contains("inputkey,65,1"))
         pad.stop()
+        pad.syntheticSecureInput=false
+        pad.macPicture=true
+        pad.pictureArea=CGRect(x:0,y:0,width:1,height:1)
+        pad.bind("twin",claim:{true},release:{}){commands.append($0+$1)}
+        commands=[]
+        pad.mouseDown(with:click(200))
+        precondition(commands.contains("inputmove,32767,32767"))
+        commands=[]
+        precondition(pad.performKeyEquivalent(with:commandEvent(.keyDown,9)))
+        precondition(commands==["inputkey,91,1","inputkey,86,1","inputkey,86,0","inputkey,91,0"])
+        pad.stop()
+        print("PASS Mac twin viewer relative position and Command+V")
         print("PASS all eight picture chords, IME commit, Esc, focus loss, late text and protected input")
         print("PASS picture Unicode and Ctrl+V without changing ordinary Win+V")
         print("PASS shared picture first click, Esc, exit, drag, focus loss and re-entry")
@@ -209,9 +256,28 @@ final class SyntheticWindow: NSWindow {
     }
 
     @MainActor static func main() throws {
+        if try ApplicationPasteTrial.handleArguments() {return}
         let app = NSApplication.shared
         app.setActivationPolicy(.accessory)
         do {
+            final class Candidate {
+                var match:Bool?
+                init(_ match:Bool?) { self.match=match }
+            }
+            var scan=DeskflowScan<Candidate>(),reads=0
+            let other=Candidate(false),pending=Candidate(nil),launched=Candidate(true)
+            func detect(_ apps:[Candidate],_ time:Double)->Bool {
+                scan.occupied(apps,now:time){reads+=1;return $0.match}
+            }
+            precondition(!detect([other,pending],0) && reads==2)
+            precondition(!detect([other,pending],0.2) && reads==3)
+            pending.match=true
+            precondition(detect([other,pending],0.4))
+            precondition(!detect([other],0.6) && detect([launched],0.7))
+            precondition(!detect([other],0.8))
+            other.match=true
+            precondition(detect([other],1.9))
+            print("PASS Mac input pulse rechecks unresolved apps, replacement, termination and periodic refresh")
             let center=NotificationCenter()
             var running=true,changes=[Bool]()
             var monitor:KeyboardAvailability?=KeyboardAvailability(center:center,interval:0.04,
@@ -244,6 +310,18 @@ final class SyntheticWindow: NSWindow {
         for i in 1...300 {timing.record(1+Double(i)*0.05)}
         precondition(timing.count==300)
         print("PASS bounded decode interval samples, percentile rank, stalls and FPS")
+        let synthetic=CGContext(data:nil,width:360,height:220,bitsPerComponent:8,bytesPerRow:0,
+            space:CGColorSpaceCreateDeviceRGB(),bitmapInfo:CGImageAlphaInfo.premultipliedLast.rawValue)!
+        synthetic.setFillColor(CGColor(red:0.12,green:0.43,blue:0.96,alpha:1))
+        synthetic.fill(CGRect(x:0,y:0,width:360,height:220))
+        let jpeg=MacPictureSource.encode(synthetic.makeImage()!)!
+        let jpegDecoded=CGImageSourceCreateImageAtIndex(CGImageSourceCreateWithData(jpeg as CFData,nil)!,0,nil)!
+        precondition(jpegDecoded.width==360 && jpegDecoded.height==220)
+        var macDecoder=PictureDecoder()
+        precondition(macDecoder.decode(.init(PictureToken:"mac",Bytes:jpeg))?.width==360)
+        precondition(macDecoder.decode(.init(PictureToken:"mac",Bytes:Data([0,1,2])))==nil)
+        print("PASS Mac picture synthetic JPEG encoding and viewer decoding")
+        try DragTrial.run()
         try recoveryTrial()
         inputTrial()
         let tmp=FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
@@ -275,6 +353,38 @@ final class SyntheticWindow: NSWindow {
         receiver.stop()
         precondition(simulated.count==8)
         print("PASS Mac synthetic reverse pointer, drag, Ctrl+C and release without posting")
+        var scopedEvents:[CGEvent]=[]
+        let scopedReceiver=MacReceiver { scopedEvents.append($0) }
+        let remotePanel=MonitorRect(Key:"syntheticMac",X:-1470,Y:100,W:1470,H:956)
+        scopedReceiver.trialScreen=remotePanel
+        scopedReceiver.trialFocus=true
+        scopedReceiver.approve("reverse")
+        scopedReceiver.update("reverse","shared",panels:[CGRect(x:0,y:0,width:1280,height:720),remotePanel.rect])
+        scopedReceiver.sharedPicture=PictureState(Token:"view",Screen:remotePanel,Live:true,FromMac:true,Sending:true)
+        scopedReceiver.simulate(.init(Kind:"pip:view",X:0,Y:0))
+        scopedReceiver.simulate(.init(Kind:"move",X:65535,Y:0))
+        scopedReceiver.simulate(.init(Kind:"button",X:1,Y:1))
+        scopedReceiver.simulate(.init(Kind:"key",X:65,Y:1))
+        scopedReceiver.trialFocus=false
+        scopedReceiver.simulate(.init(Kind:"key",X:66,Y:1))
+        precondition(scopedEvents.map{$0.type} == [.mouseMoved,.leftMouseDown,.keyDown,.leftMouseUp,.keyUp])
+        precondition(scopedEvents.first?.location==CGPoint(x:-1,y:100))
+        scopedReceiver.stop()
+        precondition(scopedEvents.count==5)
+        print("PASS reverse picture selected screen, foreground loss and release without posting")
+        scopedEvents=[]
+        scopedReceiver.trialFocus=true
+        scopedReceiver.approve("mm")
+        scopedReceiver.update("mm","shared2",panels:[remotePanel.rect],samePlatform:true)
+        scopedReceiver.simulate(.init(Kind:"pip:view",X:0,Y:0))
+        scopedReceiver.simulate(.init(Kind:"move",X:0,Y:65535))
+        scopedReceiver.simulate(.init(Kind:"unicode",X:0x4e2d,Y:0))
+        scopedReceiver.simulate(.init(Kind:"key",X:91,Y:1))
+        scopedReceiver.trialFocus=false
+        scopedReceiver.simulate(.init(Kind:"unicode",X:65,Y:0))
+        precondition(scopedEvents.map{$0.type} == [.mouseMoved,.keyDown,.keyUp,.flagsChanged,.flagsChanged])
+        precondition(scopedEvents[0].location==CGPoint(x:-1470,y:1055) && scopedEvents[3].flags.contains(.maskCommand))
+        print("PASS Mac twin picture scoped coordinates, committed text, Command and focus release")
         var twinEvents:[CGEvent]=[]
         let twin=MacReceiver { twinEvents.append($0) }
         twin.approve("twin")
@@ -330,6 +440,24 @@ final class SyntheticWindow: NSWindow {
         receiver.receive(.init(Token:"expired",Events:[]),arrived:ProcessInfo.processInfo.systemUptime-1.3)
         precondition(failedRequest=="expired" && failure == .receiveTimeout)
         print("PASS idle heartbeat backlog, stale operation, active crossing, drag release and expiry")
+        receiver.approve("keep")
+        receiver.update("keep","keep",panels:[bounds])
+        let notice=try JSONDecoder().decode(ReverseBatch.self,from:Data(#"{"Token":"keep","Events":[],"IdleOnly":true}"#.utf8))
+        let lastCount=simulated.count
+        for _ in 0..<5 {
+            RunLoop.current.run(until:Date().addingTimeInterval(0.32))
+            receiver.receive(notice,arrived:ProcessInfo.processInfo.systemUptime)
+        }
+        precondition(failedRequest != "keep" && simulated.count==lastCount)
+        receiver.simulate(.init(Kind:"enter",X:0,Y:0))
+        receiver.simulate(.init(Kind:"button",X:1,Y:1))
+        receiver.receive(notice,arrived:ProcessInfo.processInfo.systemUptime)
+        precondition(failedRequest=="keep" && failure == .invalidSession && simulated.last?.type == .leftMouseUp)
+        receiver.approve("invalid")
+        receiver.update("invalid","invalid",panels:[bounds])
+        receiver.receive(.init(Token:"invalid",Events:[.init(Kind:"enter",X:0,Y:0)],IdleOnly:true),arrived:ProcessInfo.processInfo.systemUptime)
+        precondition(failedRequest=="invalid" && simulated.count==lastCount+2)
+        print("PASS Mac idle progress maintains readiness, never extends a held drag or carries input")
         receiver.approve("shared")
         receiver.update("shared","shared")
         receiver.simulate(.init(Kind:"key",X:65,Y:1))
@@ -346,9 +474,14 @@ final class SyntheticWindow: NSWindow {
         precondition(failedRequest=="timeout" && simulated.last?.type == .keyUp)
         print("PASS Mac receive watchdog releases held key after heartbeat timeout")
         var visibility:[Bool]=[]
+        var landings:[CGPoint]=[]
         let parked=ReturnedCursor(cursor:LocalCursor(change:{ _,hide in
             visibility.append(hide); return .success
-        },configure:{ _ in true },associate:{ _ in fatalError("receiver must keep trackpad linked") }),observe:false)
+        },configure:{ _ in true },associate:{ _ in fatalError("receiver must keep trackpad linked") }),observe:false,warp:{ point in
+            precondition(visibility.last==true)
+            landings.append(point)
+            return .success
+        })
         let mac=MacReceiver(cursor:parked) { e in
             precondition(e.getIntegerValueField(.eventSourceUserData)==ReturnedCursor.marker)
         }
@@ -365,7 +498,14 @@ final class SyntheticWindow: NSWindow {
         parked.activity(nil)
         parked.activity(nil)
         precondition(visibility == [true,false])
-        arrive(); depart(); arrive(); depart()
+        arrive(); depart()
+        mac.simulate(.init(Kind:"enter",X:0,Y:0))
+        precondition(visibility == [true,false,true])
+        mac.simulate(.init(Kind:"move",X:62000,Y:9000))
+        precondition(visibility == [true,false,true,false])
+        precondition(landings == [CGPoint(x:(62000.0*1279/65535).rounded(),y:(9000.0*799/65535).rounded())])
+        print("PASS receiving Mac positions the hidden cursor at the new landing before revealing it")
+        depart()
         mac.update("","")
         mac.stop()
         precondition(visibility == [true,false,true,false,true,false])
@@ -399,6 +539,28 @@ final class SyntheticWindow: NSWindow {
             precondition(square.rect.contains(crossing.landing))
         }
         print("PASS all four V5 screen entry and return directions")
+        do {
+            let a=MonitorRect(Key:"a",X:0,Y:0,W:800,H:800)
+            for side in ScreenEdge.allCases {
+                let v=CGPoint(x:side.horizontal ? side.sign:0,y:side.horizontal ? 0:side.sign)
+                let edge=CGPoint(x:400+400*v.x,y:400+400*v.y)
+                let map=DesktopMap(Source:[a],Target:[a],Shift:Offset(X:Int(v.x)*800,Y:Int(v.y)*800),Key:"t")
+                func offset(_ n:CGFloat)->CGPoint {CGPoint(x:edge.x+v.x*n,y:edge.y+v.y*n)}
+                for (distance,expected) in [(5,2),(14,10),(70,32)] {
+                    var route=map.entrance(edge,CGPoint(x:v.x*CGFloat(distance),y:v.y*CGFloat(distance)),
+                        previous:offset(-4),livePosition:{offset(-4)})!
+                    precondition(route.point==offset(CGFloat(expected)))
+                    let back=CGFloat(expected)+7
+                    precondition(route.move(CGPoint(x:-v.x*back,y:-v.y*back),dragging:false))
+                    precondition(abs(route.landing.x-offset(-7).x)<=1 && abs(route.landing.y-offset(-7).y)<=1)
+                    precondition(map.entrance(route.landing,v,livePosition:{route.landing})==nil)
+                }
+                if side == .left {
+                    precondition(map.entrance(edge,v,previous:offset(-5),livePosition:{offset(-5)})==nil)
+                }
+            }
+        }
+        print("PASS mapped seams preserve excess, limit jumps, reject early left contact and prevent bounce")
         for side in ScreenEdge.allCases {
             let square=MonitorRect(Key:"a",X:0,Y:0,W:800,H:800)
             let raw=MonitorRect(Key:"b",X:-100,Y:200,W:side.horizontal ? 800:1600,H:side.horizontal ? 1600:800)
@@ -406,7 +568,7 @@ final class SyntheticWindow: NSWindow {
             let map=DesktopMap(Source:[square],Target:[raw],Shift:Offset(X:0,Y:0),Key:"t",FitSide:side.rawValue,Projected:[dest])
             let p=CGPoint(x:side.horizontal ? 400+side.sign*400:640,y:side.horizontal ? 640:400+side.sign*400)
             let step=CGPoint(x:side.horizontal ? side.sign*10:0,y:side.horizontal ? 0:side.sign*10)
-            var route=map.entrance(p,step,livePosition:{p})!
+            var route=map.entrance(p,step,previous:CGPoint(x:p.x-step.x,y:p.y-step.y),livePosition:{p})!
             let values=route.position.split(separator:",")
             precondition(abs(Double(values[side.horizontal ? 2:1])!/65535-0.8)<0.002)
             precondition(route.move(CGPoint(x:-step.x,y:-step.y),dragging:false))
@@ -513,6 +675,12 @@ final class SyntheticWindow: NSWindow {
         precondition(hover.getIntegerValueField(.mouseEventDeltaX) == 0)
         print("PASS ordinary edge consumed, Dock departure delivered once")
         precondition(hover.location == CGPoint(x:-800,y:200))
+        let rightEdge = ScreenEdge.right.entrance(CGPoint(x:local.maxX,y:200),CGPoint(x:9,y:0),displays:[local],remote:remote)!
+        hover.location = CGPoint(x:local.maxX,y:200)
+        precondition(!rightEdge.finishSystemHover(hover,from:CGPoint(x:local.maxX-9,y:200),reserved:insets))
+        precondition(hover.location.x == local.maxX)
+        hover.location = touching
+        print("PASS exclusive display boundary cannot pull the pointer back into the work area")
         precondition(left.finishSystemHover(hover,from:CGPoint(x:-770,y:200),reserved:NSEdgeInsets(top:0,left:60,bottom:0,right:0)))
         precondition(hover.location == CGPoint(x:-728,y:200) && left.landing.x == -788)
         for x:CGFloat in [-800,-799,-1] {
@@ -664,7 +832,9 @@ final class SyntheticWindow: NSWindow {
         }
         let count=transcript.count
         precondition(edgeControl.checkSecureInput(true) && transcript.count==count)
-        precondition(sharedReplay(.mouseMoved) && !edgeControl.checkSecureInput(true) && transcript.last=="captureLost")
+        precondition(sharedReplay(.mouseMoved) && transcript.count==count+1 && transcript.last!.hasPrefix("enterAt,"))
+        print("PASS shared Mac edge sends one local command with the landing position")
+        precondition(!edgeControl.checkSecureInput(true) && transcript.last=="captureLost")
         precondition(sharedReplay(.mouseMoved) && !sharedReplay(.tapDisabledByTimeout) && transcript.last=="captureLost")
         precondition(sharedReplay(.mouseMoved))
         event.flags=[.maskControl,.maskAlternate]
@@ -695,6 +865,8 @@ final class SyntheticWindow: NSWindow {
         }
         precondition(releases == 4 && held.isEmpty)
         print("PASS synthetic AppKit cancel / hide / restore, simulated release once")
+        try ApplicationPasteTrial.exercise()
+        if CommandLine.arguments.count==3{try ApplicationPasteTrial.integration(CommandLine.arguments[2])}
         let board = NSPasteboard.withUniqueName()
         defer { board.releaseGlobally() }
         func place(_ value:String) {
@@ -788,6 +960,76 @@ final class SyntheticWindow: NSWindow {
         bridge.poll()
         precondition(outgoing.count == 4)
         print("PASS isolated pasteboard text, PNG, repeat, concealment, late arrival, echo and stop")
+        do {
+            let source=FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString+" 合成.txt")
+            try Data("文件".utf8).write(to:source,options:.withoutOverwriting)
+            defer { try? FileManager.default.removeItem(at:source) }
+            board.clearContents()
+            precondition(board.writeObjects([source as NSURL]))
+            var references=[String](), discarded=0
+            bridge.publish = { kind,key,bytes in
+                if let bytes {
+                    precondition(kind=="发送文件" && key=="file")
+                    references.append(String(decoding:bytes,as:UTF8.self))
+                }
+            }
+            bridge.discard = { key in precondition(key=="download");discarded+=1 }
+            bridge.update(["发送文件":"file","接收文件":"download","发送文本":"text"])
+            bridge.poll()
+            precondition(references.isEmpty)
+            board.clearContents()
+            precondition(board.writeObjects([source as NSURL]))
+            bridge.poll()
+            precondition(references==[source.path])
+            for marker in ["com.example.password","org.nspasteboard.ConcealedType","com.apple.pasteboard.promised-file-url"] {
+                let privateFile=NSPasteboardItem()
+                privateFile.setString(source.absoluteString,forType:.fileURL)
+                privateFile.setString("skip",forType:.string)
+                privateFile.setString("",forType:.init(marker))
+                board.clearContents()
+                board.writeObjects([privateFile])
+                bridge.poll()
+            }
+            precondition(references.count==1)
+            let folder=FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString,isDirectory:true)
+            try FileManager.default.createDirectory(at:folder,withIntermediateDirectories:false)
+            defer { try? FileManager.default.removeItem(at:folder) }
+            board.clearContents()
+            precondition(board.writeObjects([source as NSURL,folder as NSURL]))
+            bridge.poll()
+            precondition(references.count==1)
+            var batches=[[String]]()
+            bridge.publish={kind,key,bytes in
+                if let bytes {
+                    precondition(kind=="发送多项" && key=="group")
+                    batches.append(try! JSONDecoder().decode([String].self,from:bytes))
+                }
+            }
+            bridge.update(["发送文件":"file","接收文件":"download","发送多项":"group"])
+            bridge.poll()
+            precondition(batches.isEmpty)
+            board.clearContents()
+            precondition(board.writeObjects([source as NSURL,folder as NSURL]))
+            bridge.poll()
+            board.clearContents()
+            precondition(board.writeObjects([folder as NSURL]))
+            bridge.poll()
+            let normal=NSPasteboardItem(), hidden=NSPasteboardItem()
+            normal.setString(source.absoluteString,forType:.fileURL)
+            hidden.setString(folder.absoluteString,forType:.fileURL)
+            hidden.setString("",forType:.init("org.nspasteboard.ConcealedType"))
+            board.clearContents()
+            precondition(board.writeObjects([normal,hidden]))
+            bridge.poll()
+            precondition(batches==[[source.path,folder.path],[folder.path]])
+            print("PASS Mac named pasteboard groups require fresh copies and reject a concealed second item")
+            bridge.update(["接收文件":"download"])
+            place("local")
+            bridge.poll()
+            precondition(discarded==1 && references.count==1)
+            bridge.update([:])
+            print("PASS Mac file copy after opt-in, URL, concealed, promise and receive-only invalidation")
+        }
         let store = Store(trial: URL(fileURLWithPath: CommandLine.arguments[1]))
         func waitFor(line: Int = #line, _ check: () -> Bool) {
             let deadline = Date().addingTimeInterval(15)
@@ -797,6 +1039,11 @@ final class SyntheticWindow: NSWindow {
             precondition(check(), "Missing helper response at line \(line)")
         }
         waitFor { store.data?.Name == "Trial" }
+        store.send("viewOnly","on")
+        waitFor { store.data?.ViewOnly == true && store.data?.PictureWarning == "" }
+        store.send("viewOnly","off")
+        waitFor { store.data?.ViewOnly == false }
+        print("PASS Swift view-only on/off via isolated helper")
         store.send("add")
         waitFor { (store.data?.Remaining ?? 0) > 0 }
         store.send("cancel")
@@ -853,8 +1100,9 @@ final class SyntheticWindow: NSWindow {
             }
             precondition(data.receiverFailure == (data.Shared==true ? "captureLost":"stopMac"))
             if page==16 {
+                data.FileClipboard=FileClipboardState(Copy:false,Paste:false,Send:"",Receive:"",Outgoing:nil,Incoming:nil,Groups:true)
                 data.SamePlatform=true
-                data.CanPicture=false
+                data.CanPicture=true
                 data.CanFiles=true
                 data.OnMac=true
                 data.Handoff=nil
@@ -873,6 +1121,39 @@ final class SyntheticWindow: NSWindow {
             try bitmap.representation(using:.png, properties:[:])!.write(to:URL(fileURLWithPath:page >= 4 ? "build/layout-\(page).png" : page == 3 ? "build/devices-edge.png" : connected ? "build/devices-clipboard.png" : "build/devices-\(dark).png"))
         }
         let mock=store.data!
+        do {
+            let h=DisplaySession(Token:"trial",Mode:"dual",Phase:"returning",Note:"")
+            let pending=ImageRenderer(content:HardwarePanel(store:store,d:mock,h:h)
+                .padding(10).background(Color(nsColor:.windowBackgroundColor)))
+            pending.scale=2
+            let image=NSBitmapImageRep(cgImage:pending.cgImage!)
+            try image.representation(using:.png,properties:[:])!.write(to:URL(fileURLWithPath:"build/return-progress.png"))
+        }
+        do {
+            func panel(_ d:StateData)->FilePanel { FilePanel(store:store,d:d,peer:d.Peers[0]) }
+            var state=mock
+            state.Across = mock.Across != true
+            state.OnMac = mock.OnMac != true
+            precondition(panel(state)==panel(mock))
+            state.FileClipboard=FileClipboardState(Copy:false,Paste:true,Send:"",Receive:"r",Outgoing:nil,Incoming:nil)
+            precondition(panel(state) != panel(mock))
+            let base=panel(state)
+            precondition(base != FilePanel(store:store,d:state,peer:state.Peers[0],settings:true))
+            state.FileClipboard?.Native=true
+            precondition(panel(state) != base)
+            state=mock
+            state.Peers[0].SendFilesTrusted = mock.Peers[0].SendFilesTrusted != true
+            precondition(panel(state) != panel(mock))
+            state=mock
+            state.AutoReceive=ReceiveFolders(Token:"scope",Single:nil,Group:nil,Notice:"")
+            let ask=panel(state)
+            state.AutoReceive=ReceiveFolders(Token:"scope2",Single:"/example",Group:nil,Notice:"")
+            precondition(panel(state) != ask)
+            state=mock
+            state.TransferFile=FileStatus(Token:"file",Name:"Test",Phase:"wait",Offset:0,Length:0)
+            precondition(panel(state) != panel(mock))
+            print("PASS file panel skips pointer updates, refreshes approval, native paste and transfer controls")
+        }
         let transfer=NSHostingView(rootView:VStack {
             PicturePicker(store:store,d:mock)
             FilePanel(store:store,d:mock,peer:mock.Peers[0])
@@ -922,6 +1203,59 @@ final class SyntheticWindow: NSWindow {
         let png=NSBitmapImageRep(cgImage:render.cgImage!)
         try png.representation(using:.png,properties:[:])!.write(to:URL(fileURLWithPath:"build/quick-panel.png"))
         print("PASS synthetic Mac quick panel")
+        if var state=store.data,let peer=state.Peers.first {
+            state.CanFiles=true
+            state.FileClipboard=FileClipboardState(Copy:true,Paste:true,Send:"a",Receive:"b",Outgoing:nil,
+                Incoming:FileReference(Token:"sample",Name:"资料与图片",Length:1048589,Entries:8),Native:true,Groups:true,
+                GroupClipboard:true,CopyGroups:true,PasteGroups:true,SendGroup:"c",ReceiveGroup:"d")
+            try DragTrial.render(window,store,state,peer)
+            state.AutoReceive=ReceiveFolders(Token:"folders",Single:"/Users/Example/Downloads/项目交付与归档/收到的资料",Group:nil,Notice:"")
+            let view=FilePanel(store:store,d:state,peer:peer,settings:true).frame(width:520).padding().background(Color(nsColor:.windowBackgroundColor))
+            // ImageRenderer cannot draw the AppKit drop target. Use the synthetic window.
+            let panel=NSHostingView(rootView:view)
+            window.contentView=panel
+            window.setContentSize(panel.fittingSize)
+            RunLoop.current.run(until:Date().addingTimeInterval(0.2))
+            let result=panel.bitmapImageRepForCachingDisplay(in:panel.bounds)!
+            panel.cacheDisplay(in:panel.bounds,to:result)
+            try result.representation(using:.png,properties:[:])!.write(to:URL(fileURLWithPath:"build/file-clipboard.png"))
+            print("PASS synthetic Mac file clipboard controls")
+            state.TransferFile=FileStatus(Token:"trial",Name:"演示项目 #2",Phase:"receive",Offset:1048576,
+                Length:4194304,Entries:8,ProgressText:"25% · 1 MiB / 4 MiB · 256 KiB/s · 约 12 秒")
+            let transfer=NSHostingView(rootView:FilePanel(store:store,d:state,peer:peer)
+                .frame(width:480).padding().background(Color(nsColor:.windowBackgroundColor)))
+            window.contentView=transfer
+            window.setContentSize(transfer.fittingSize)
+            RunLoop.current.run(until:Date().addingTimeInterval(0.2))
+            let active=transfer.bitmapImageRepForCachingDisplay(in:transfer.bounds)!
+            transfer.cacheDisplay(in:transfer.bounds,to:active)
+            try active.representation(using:.png,properties:[:])!.write(to:URL(fileURLWithPath:"build/file-progress.png"))
+            print("PASS synthetic Mac file progress and remaining time")
+            state.TransferFile=nil
+            state.RetryFile=RetryView(Token:"manual",Detail:"演示项目 #2 · 8 项 · 4 MiB")
+            let retry=NSHostingView(rootView:FilePanel(store:store,d:state,peer:peer)
+                .frame(width:440).padding().background(Color(nsColor:.windowBackgroundColor)))
+            window.contentView=retry
+            window.setContentSize(retry.fittingSize)
+            RunLoop.current.run(until:Date().addingTimeInterval(0.2))
+            let again=retry.bitmapImageRepForCachingDisplay(in:retry.bounds)!
+            retry.cacheDisplay(in:retry.bounds,to:again)
+            try again.representation(using:.png,properties:[:])!.write(to:URL(fileURLWithPath:"build/file-retry.png"))
+            print("PASS synthetic Mac interrupted file reminder and manual retry controls")
+        }
+        store.data?.SamePlatform=true
+        store.data?.Hardware=nil
+        store.data?.Picture=PictureState(Token:"twin",Screen:desk.Source[0],Live:false,FromMac:true,Sending:true)
+        store.data?.ScreenMenu=[ScreenItem(Title:"允许共享并记住 · 屏幕 1",Key:"4",Kind:"showScreen"),
+                                 ScreenItem(Title:"拒绝共享",Key:"5",Kind:"stop")]
+        let twinPanel=ImageRenderer(content:VStack {
+            QuickPanel(store:store)
+            PicturePicker(store:store,d:store.data!)
+        }.padding(16).background(Color(nsColor:.windowBackgroundColor)))
+        twinPanel.scale=2
+        let approval=NSBitmapImageRep(cgImage:twinPanel.cgImage!)
+        try approval.representation(using:.png,properties:[:])!.write(to:URL(fileURLWithPath:"build/twin-panel.png"))
+        print("PASS synthetic Mac twin screen approval and view-only controls")
         window.close()
     }
 }

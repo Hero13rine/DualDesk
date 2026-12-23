@@ -267,7 +267,7 @@ struct QuickPanel:View {
             if monitor.expanded { diagnostics }
             if d?.ExternalInput==true {Text("Deskflow 正在运行 · 键鼠已暂停，画中画只看").font(.caption)}
             if let d {
-                if d.Hardware != nil || MonitorSettings.target != nil {
+                if d.SamePlatform != true && (d.Hardware != nil || MonitorSettings.target != nil) {
                     HStack {
                         Button {
                             if let home=d.item("home") ?? d.item("stop") {run(home)}
@@ -282,7 +282,7 @@ struct QuickPanel:View {
                 Text(d.Online.isEmpty ? "未连接":d.deviceTitle+" · 已连接 · "+(d.Board?.Target.map{"\($0.W) × \($0.H)"}.joined(separator:"、") ?? "等待布局"))
                     .foregroundStyle(.secondary).lineLimit(2)
                 ForEach((d.ScreenMenu ?? []).filter{$0.Key.isEmpty},id:\.Title){item in Text(item.Title).font(.callout)}
-                if d.Hardware != nil || MonitorSettings.target != nil {
+                if d.SamePlatform != true && (d.Hardware != nil || MonitorSettings.target != nil) {
                     HStack {Text("⌃⌥⌘1  回到 Mac");Spacer();Text("⌃⌥⌘2  切到 Windows")}.font(.caption).foregroundStyle(.secondary)
                 }
                 if let id=MonitorSettings.target, let mode=CGDisplayCopyDisplayMode(id) {
@@ -300,7 +300,6 @@ struct QuickPanel:View {
             } else {Text("设备服务未就绪")}
             Divider()
             HStack {
-                LoginSetting(compact:true)
                 Spacer()
                 Menu("管理共享"){
                     if let d {
@@ -317,15 +316,19 @@ struct QuickPanel:View {
         .onChange(of:d?.Monitors){_,_ in monitor.refresh(store)}
     }
     @ViewBuilder func picture(_ d:StateData)->some View {
+        if let notice=d.PictureWarning,!notice.isEmpty { Text(notice).font(.caption).foregroundStyle(.orange) }
         HStack {
             if let stop=d.item("stop"){
-                Button {run(stop)} label:{Label("关闭画中画",systemImage:"pip.exit")}.help(stop.Title)
-                if d.Picture?.Live==true {Button("显示浮窗"){store.viewer.show()}}
+                Button {run(stop)} label:{Label(d.Picture?.Sending==true ? (d.Picture?.Live==true ? "停止共享":"拒绝共享"):"关闭画中画",systemImage:"pip.exit")}.help(stop.Title)
+                if d.Picture?.Sending==true {
+                    Toggle("只看",isOn:Binding(get:{d.ViewOnly==true},set:{store.send("viewOnly",$0 ? "on":"off")})).toggleStyle(.checkbox)
+                }
+                if d.Picture?.Live==true && d.Picture?.Sending != true {Button("显示浮窗"){store.viewer.show()}}
             } else {
                 if let wide=d.item("wide"){Button {run(wide)} label:{Label("横屏画中画",systemImage:"pip")}}
                 let screens=(d.ScreenMenu ?? []).filter{$0.Kind=="watch"}
                 if screens.count==1 {
-                    Button {run(screens[0])} label:{Label("查看屏幕 1",systemImage:"rectangle.portrait")}.help(screens[0].Title)
+                    Button {run(screens[0])} label:{Label(screens[0].Title,systemImage:"rectangle.portrait")}.help(screens[0].Title)
                 } else if !screens.isEmpty {
                     Menu("选择屏幕"){ForEach(screens,id:\.Key){i in Button(i.Title){run(i)}}}.fixedSize()
                 } else if d.item("wide")==nil {Text(d.Shared==true ? "键鼠共享就绪":"设备中心").foregroundStyle(.secondary);Button("打开"){home()}}
@@ -376,7 +379,7 @@ struct QuickPanel:View {
                     }
                     if MonitorSettings.target==nil {report()} else {monitor.refresh(store,completion:report)}
                 }.disabled(monitor.busy)
-                Button("测 300 帧"){store.viewer.measure()}.disabled(d.Picture?.Live != true)
+                Button("测 300 帧"){store.viewer.measure()}.disabled(d.Picture?.Live != true || d.Picture?.Sending==true)
                 Button("查看记录"){NSWorkspace.shared.open(ScreenReport.file)}.disabled(!FileManager.default.fileExists(atPath:ScreenReport.file.path))
             }.controlSize(.small)
             Button("内屏救援面板  ⌃⌥⌘0"){store.hardware.showRecovery(store)}

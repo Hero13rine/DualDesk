@@ -109,7 +109,7 @@ public sealed partial class Link
         if (next.Phase=="ask" && phase=="" && next.Token!=cancelled && next.Binding!=null && Bound?.Nonce==next.Target && next.Target!=null)
         {
             phase=Current.Grants?.Contains("接收显示交接")==true && BindingScope is {} scope &&
-                Current.TrustedBinding==scope ? "ready":"offer";
+                (Current.AllHandoffs || Current.TrustedBinding==scope) ? "ready":"offer";
             turn=next.Token;
             target=next.Binding.Nonce;
             deadline=Now+60000;

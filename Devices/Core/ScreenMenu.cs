@@ -12,7 +12,7 @@ public sealed partial class Link
     IEnumerable<Choice> ScreenChoices()
     {
         if(recovery!="" || online=="" || suspended.Count!=0) yield break;
-        bool viewer=role=="S1";
+        bool viewer=!SendingPicture;
         if(pendingSwitch is {} pending){
             yield return new("正在收回画中画，等待两端确认");
             yield return new("取消切换","cancelSwitch",pending.Picture);
@@ -21,7 +21,10 @@ public sealed partial class Link
         if(CanSwitch) yield return new("收回画中画并切到 Windows 双屏","switchDual",picture!.Token);
         if(display is {} d) {
             string mode=d.Mode=="wide" ? "临时扩展画中画" : "Windows 双屏";
-            if(d.Phase=="active"){
+            if(d.Phase=="returning"){
+                yield return new("正在切回 Mac · 等待 HDMI");
+                yield return new("立即结束等待","displayRelease",d.Token);
+            } else if(d.Phase=="active"){
                 yield return new(mode+" · 已启用");
                 yield return new(d.Mode=="wide" ? "停止画中画并收回扩展屏" : "恢复 Mac 桌面","displayStop",d.Token);
             } else {
@@ -34,12 +37,13 @@ public sealed partial class Link
             yield return new("取消交接","cancelDisplay",h.Token);
         } else if(picture==null && desk!=null) {
             if(CanStartDisplay("dual")) yield return new("使用 Windows 双屏","displayStart","dual");
-            if(viewer && CanStartDisplay("wide")) yield return new("临时扩展画中画","displayStart","wide");
-            if(viewer && canPicture){
-                for(int i=0;i<desk.Target.Length;i++){
-                    var m=desk.Target[i];
-                    var title=$"查看 Windows 屏幕 {i+1} · {m.W} × {m.H}";
-                    yield return m.W<=4096 && m.H<=4096 && m.H%4==0
+            if(role=="S1" && CanStartDisplay("wide")) yield return new("临时扩展画中画","displayStart","wide");
+            if(CanWatch){
+                var screens=otherScreens;
+                for(int i=0;i<screens.Length;i++){
+                    var m=screens[i];
+                    var title=$"查看 {(PeerIsMac ? "Mac":"Windows")} 屏幕 {i+1} · {m.W} × {m.H}";
+                    yield return FitsPicture(m,PeerIsMac)
                         ? new(title,"watch",m.Key) : new(title+"（尺寸不支持）");
                 }
             }
@@ -48,7 +52,7 @@ public sealed partial class Link
         }
         if(picture is {} p){
             var m=p.Screen;
-            int number=Array.IndexOf(viewer ? desk?.Target ?? [] : monitors,m)+1;
+            int number=Array.IndexOf(viewer ? otherScreens : monitors,m)+1;
             string label=number>0 ? $"屏幕 {number} · {m.W} × {m.H}" : "屏幕已变化";
             if(!p.Live && !viewer && number>0)
                 yield return new("允许共享并记住 · "+label,"showScreen",p.Token);

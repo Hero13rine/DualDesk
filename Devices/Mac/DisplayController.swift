@@ -30,6 +30,11 @@ struct HardwarePanel:View {
                     }
                     Text("仅用于同一台 HKC，Mac 接 HDMI、Windows 接 DP。双屏会切源，临时扩展保留 HDMI 并在 Windows 主屏右侧增加桌面。").font(.caption).foregroundStyle(.secondary)
                 }
+            } else if h.Phase=="returning" {
+                HStack {
+                    Text("正在切回 Mac · 等待 HDMI")
+                    Button("立即结束等待"){store.send("displayRelease",h.Token,d.Online)}
+                }
             } else {
                 HStack {
                     if h.Phase=="offer" {
@@ -284,6 +289,26 @@ final class DisplayController: @unchecked Sendable {
         returnPanel=panel
         presentReturn(panel,screen)
     }
+    // The core holds the Windows desktop until this lease reports a result or expires.
+    // The ordinary end-of-session check still runs after releasing the lease.
+    private func returnToMac(_ store:Store,_ h:DisplaySession,_ peer:String,_ current:DisplayPermit) {
+        hideReturn()
+        returnPanel=nil
+        returnStore=nil
+        queue.async {
+            let signal=SignalCheck.beforeRelease(current,restore:{self.owns && self.restore()},verify:{
+                self.output.flatMap{SignalCheck.verify($0,before:self.original,permit:current)}
+            })
+            let ready=signal?.stable==true
+            let summary=signal?.summary ?? "未能确认外屏恢复"
+            DispatchQueue.main.async {
+                guard current.active,store.data?.Hardware==h,store.data?.Online==peer else {return}
+                _=ScreenReport.record("双屏返回 · 结束等待前 · "+summary+(ready ? " · 已读回 HDMI":" · 未确认"))
+                store.send(ready ? "displayReturned":"displayError",h.Token,peer)
+            }
+        }
+    }
+
     func update(_ state:StateData,_ store:Store){
         if !ticket.isEmpty,state.Recovery==ticket,let work=pending {
             pending=nil
@@ -303,7 +328,7 @@ final class DisplayController: @unchecked Sendable {
             let audit=DisplayPermit()
             checkPermit=audit
             let verify = !store.paused && !store.rebuilding && state.Switching != true &&
-                (old.Phase=="active" || old.Phase=="switch")
+                (old.Phase=="active" || old.Phase=="switch" || old.Phase=="returning")
             queue.async {
                 let ok=self.restore()
                 let before=self.original
@@ -325,6 +350,10 @@ final class DisplayController: @unchecked Sendable {
         guard let h=next,!h.Token.isEmpty else {return}
         closeFeedback()
         if rescue != nil {quick?.close();quick=nil;rescue?.orderOut(nil);rescue=nil}
+        if h.Phase=="returning" && h.Mode=="dual" {
+            returnToMac(store,h,state.Online,current)
+            return
+        }
         if h.Phase=="active" {verifyLease(store)}
         if h.Phase=="active" && h.Mode=="dual" {showReturn(store,state.Online,h.Token)}
         guard h.Phase=="check" || h.Phase=="switch" else {return}

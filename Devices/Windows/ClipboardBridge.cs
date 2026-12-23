@@ -3,10 +3,10 @@ using System.IO;
 using System.Linq;
 using System.Runtime.InteropServices;
 using System.Text;
+using System.Text.Json;
 using System.Windows;
 using System.Windows.Media.Imaging;
 using System.Windows.Threading;
-using Microsoft.Win32;
 
 namespace Devices;
 
@@ -15,6 +15,7 @@ sealed class ClipboardBridge : IDisposable
     [DllImport("user32.dll")] static extern uint GetClipboardSequenceNumber();
     readonly Link link;
     readonly Dispatcher dispatcher;
+    readonly ApplicationPaste applicationPaste;
     readonly DispatcherTimer timer = new() { Interval = TimeSpan.FromMilliseconds(250) };
     uint baseline;
     uint? incomingBaseline;
@@ -23,54 +24,69 @@ sealed class ClipboardBridge : IDisposable
     {
         link = service;
         dispatcher = ui;
+        applicationPaste=new(service);
         previous = link.View();
         link.Receiving += Begin;
         link.Received += Receive;
         link.Changed += Update;
         timer.Tick += (_,_) => Poll();
-        SystemEvents.SessionSwitch += Session;
-        SystemEvents.PowerModeChanged += Power;
-    }
-
-    void Session(object sender, SessionSwitchEventArgs e)
-    {
-        switch(e.Reason)
-        {
-            case SessionSwitchReason.SessionLock:
-            case SessionSwitchReason.SessionLogoff: link.Run(new("suspend","lock")); break;
-            case SessionSwitchReason.SessionUnlock: link.Run(new("resume","lock")); break;
-            case SessionSwitchReason.ConsoleDisconnect:
-            case SessionSwitchReason.RemoteDisconnect: link.Run(new("suspend","session")); break;
-            case SessionSwitchReason.ConsoleConnect:
-            case SessionSwitchReason.RemoteConnect: link.Run(new("resume","session")); break;
-        }
-    }
-    void Power(object sender, PowerModeChangedEventArgs e)
-    {
-        if (e.Mode == PowerModes.Suspend) link.Run(new("suspend","sleep"));
-        if (e.Mode == PowerModes.Resume) link.Run(new("resume","sleep"));
     }
 
     void Update(Snapshot next) => dispatcher.InvokeAsync(() => {
-        if (previous.Sharing.SequenceEqual(next.Sharing)) return;
+        applicationPaste.Update(next);
+        if(previous.Sharing.SequenceEqual(next.Sharing) && previous.FileClipboard?.Send==next.FileClipboard?.Send &&
+            previous.FileClipboard?.Receive==next.FileClipboard?.Receive &&
+            previous.FileClipboard?.SendGroup==next.FileClipboard?.SendGroup &&
+            previous.FileClipboard?.ReceiveGroup==next.FileClipboard?.ReceiveGroup)return;
         previous = next;
         timer.Stop();
-        if (next.Sharing.Count == 0) return;
-        baseline = GetClipboardSequenceNumber();
-        if (next.Sharing.Keys.Any(k => k.StartsWith("发送"))) timer.Start();
+        bool files=next.FileClipboard is {Send.Length:>0} or {Receive.Length:>0};
+        if(next.Sharing.Count==0 && !files)return;
+        baseline=GetClipboardSequenceNumber();
+        if(files || next.Sharing.Keys.Any(k=>k.StartsWith("发送")))timer.Start();
     });
+
+    internal static byte[]? FilePath(IDataObject item,string[] formats,bool groups,out bool batch)
+    {
+        batch=false;
+        if(!ClipboardFormats.PlainFiles(formats) || item.GetData(DataFormats.FileDrop,false) is not string[] paths ||
+            paths.Length is 0 or >128 || !groups && paths.Length!=1)return null;
+        foreach(string path in paths){
+            if(string.IsNullOrWhiteSpace(path) || !Path.IsPathFullyQualified(path) ||
+                path.StartsWith(@"\\") || path.StartsWith("//") || path.Contains('\0') ||
+                new DriveInfo(Path.GetPathRoot(path)!).DriveType==DriveType.Network)return null;
+        }
+        batch=groups && (paths.Length>1 || Directory.Exists(paths[0]));
+        return batch ? JsonSerializer.SerializeToUtf8Bytes(paths) : Encoding.UTF8.GetBytes(paths[0]);
+    }
 
     void Poll()
     {
+        if(applicationPaste.Publishing)return;
         var count = GetClipboardSequenceNumber();
+        if(applicationPaste.Owns(count)){baseline=count;return;}
         if (baseline == count) return;
         baseline = count;
-        var sessions = link.View().Sharing;
-        if (!sessions.SequenceEqual(previous.Sharing) || !sessions.Keys.Any(d => d.StartsWith("发送"))) return;
+        var current=link.View();
+        var sessions=current.Sharing;
+        var files=current.FileClipboard;
+        if(!sessions.SequenceEqual(previous.Sharing) || files?.Send!=previous.FileClipboard?.Send ||
+            files?.Receive!=previous.FileClipboard?.Receive || files?.SendGroup!=previous.FileClipboard?.SendGroup ||
+            files?.ReceiveGroup!=previous.FileClipboard?.ReceiveGroup)return;
+        if(files is not {Send.Length:>0} && !sessions.Keys.Any(d=>d.StartsWith("发送"))){
+            // A receive-only subscription watches only the sequence number.
+            if(files?.Incoming!=null)link.Run(new("discardFileReference","",files.Receive));
+            return;
+        }
         try
         {
             var item = Clipboard.GetDataObject();
             var types = item?.GetFormats(false) ?? [];
+            if(files is {Send.Length:>0} && item!=null && FilePath(item,types,files.SendGroup!="",out bool batch) is {} path){
+                if(GetClipboardSequenceNumber()==count)
+                    link.Run(new("copy",batch?"发送多项":"发送文件",batch?files.SendGroup:files.Send,path));
+                return;
+            }
             if (!ClipboardFormats.TryClassify(types, out var image)) { Skip(); return; }
             if (image && sessions.TryGetValue("发送图片", out var imageToken))
             {
@@ -132,13 +148,23 @@ sealed class ClipboardBridge : IDisposable
     void Skip(string direction = "") => link.Run(new("skip",direction));
     void Begin(Transfer transfer) => dispatcher.InvokeAsync(() => {
         incomingBaseline = GetClipboardSequenceNumber();
+        if(applicationPaste.Owns(incomingBaseline.Value))baseline=incomingBaseline.Value;
     });
     void Receive(Transfer transfer) => dispatcher.InvokeAsync(() => {
         bool Current() => link.View().Sharing.TryGetValue(transfer.Direction,out var key) && key == transfer.Session;
         var expected = incomingBaseline;
         incomingBaseline = null;
+        if(transfer.Direction is "接收文件" or "接收多项"){
+            var state=link.View();
+            if(state.FileClipboard is not {} files)return;
+            if((transfer.Direction=="接收多项" ? files.ReceiveGroup:files.Receive)!=transfer.Session)return;
+            var sequence=GetClipboardSequenceNumber();
+            if(expected!=sequence || baseline!=sequence)Poll();
+            else if(transfer.Direction=="接收文件" && files.Native)applicationPaste.Publish(state,sequence);
+            return;
+        }
         if (!Current() || expected != GetClipboardSequenceNumber()) return;
-        if (baseline != GetClipboardSequenceNumber() && previous.Sharing.Keys.Any(d => d.StartsWith("发送")))
+        if (baseline != GetClipboardSequenceNumber() && (previous.Sharing.Keys.Any(d=>d.StartsWith("发送")) || previous.FileClipboard is {Send.Length:>0}))
         {
             Poll();
             return;
@@ -170,10 +196,9 @@ sealed class ClipboardBridge : IDisposable
     public void Dispose()
     {
         timer.Stop();
+        applicationPaste.Dispose();
         link.Receiving -= Begin;
         link.Received -= Receive;
         link.Changed -= Update;
-        SystemEvents.SessionSwitch -= Session;
-        SystemEvents.PowerModeChanged -= Power;
     }
 }

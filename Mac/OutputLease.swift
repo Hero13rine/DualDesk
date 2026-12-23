@@ -64,6 +64,22 @@ final class OutputLease: @unchecked Sendable {
     }
   }
 
+  #if DEVICES
+  // CGDisplayIsActive can become true while the GPU is still changing timings.
+  // Bound the extra delay so a lost parent or lid closure still gets the DDC fallback.
+  static func settleOutput(read: () -> [Int]?, wait: () -> Void) {
+    var previous: [Int]?
+    var matches = 0
+    for attempt in 0...10 {
+      if attempt > 0 { wait() }
+      let current = read()
+      matches = current != nil && current == previous ? matches + 1 : 0
+      if matches == 4 { return }
+      previous = current
+    }
+  }
+  #endif
+
   static func helper() -> Never {
     typealias SetEnabled = @convention(c) (CGDisplayConfigRef, CGDirectDisplayID, Bool) -> Int32
     let args = CommandLine.arguments
@@ -102,6 +118,13 @@ final class OutputLease: @unchecked Sendable {
       }
       exit(4)
     }
+    // Only the parked DP desktop goes through this path. Manual HDMI rebuild exits above.
+    settleOutput(read: {
+      guard isHKC(id), CGDisplayIsOnline(id) != 0, CGDisplayIsAsleep(id) == 0,
+            let mode = CGDisplayCopyDisplayMode(id) else { return nil }
+      return [mode.width, mode.height, mode.pixelWidth, mode.pixelHeight,
+              Int(mode.ioDisplayModeID), Int((mode.refreshRate * 1000).rounded())]
+    }, wait: { Thread.sleep(forTimeInterval: 0.2) })
     // Parent exit or lid closure must not leave the monitor on the other input.
     for _ in 0..<45 {
       if isHKC(id) { _ = DeskSwitch.select(id, DeskProfile.macInput); break }

@@ -1,0 +1,34 @@
+DualDesk · 本地 Alpha 验收
+
+本包仅用于本机与可信设备测试。请对照两端 BUILD.txt 的版本、构建号和提交号。
+Mac 需要 Apple Silicon 和 macOS 14 或更高版本。应用使用本地签名，未经公证。
+Windows 需要 x64 系统，程序未签名。请保留上一版和两端独立操作的键鼠。
+
+1. 先停止共享并从菜单栏、托盘退出旧版。关闭窗口不会退出客户端。
+   解压后打开 DualDeskDevices.app 或 DualDeskDevices.exe，每台只运行一个版本。
+2. 沿用现有配对。首次使用时两端选择「添加设备」，核对完整的 10 位码，
+   只对自己的可信电脑确认。配对会授权屏幕、键鼠、剪贴板、文件和显示器交接。
+3. 在两端开启「键鼠共享」并排好屏幕。开启「设置 → 文件 → 双向拖放文件和文件夹」。
+   拖动测试副本到接缝，松手放入桌面、Finder 或资源管理器。Esc 取消。
+   直接拖入第三方应用安排在 2.3.x。普通发送的自动接收目录独立设置。
+4. 文字和图片同步会替换剪贴板。文件剪贴板需另开，复制后在接收设备页点「粘贴文件」。
+   系统单文件粘贴是可选试验，也会替换剪贴板。开启后重新复制，在 Finder 用 ⌘V
+   或在资源管理器用 Ctrl+V。失败时可关闭试验，重新复制后从设备页粘贴。
+5. 只在无敏感内容的测试桌面试画中画，先只看再控制。切换显示器输入源另需适配接线。
+   断线后先检查落点和原件，确认需要时手动重新发送。切勿把私密内容放进反馈。
+6. 菜单栏或托盘可「停止并断开」。回退时停止传输、退出两端，再启动同一旧版。
+   保留配对和权限设置，勿恢复旧配对文件。
+
+DualDesk · Local Alpha test
+
+Check BUILD.txt on both devices. Use a trusted LAN and keep local input available.
+Quit both previous clients before opening the matching builds. The Mac app requires
+Apple Silicon and macOS 14 or later. It is locally signed and unnotarized.
+The Windows x64 application is unsigned. The interface is in Simplified Chinese.
+Use an existing pairing or compare all 10 characters on both devices before
+trusting access to screens, input, clipboard, files and display handoff.
+Enable input sharing and file drag on both devices. Drop a test copy on the desktop,
+in Finder or in File Explorer. Press Esc to cancel. Third-party app drops are
+planned for 2.3.x. Clipboard sharing and optional system paste can replace local
+clipboard contents. To roll back, stop transfers and sharing, quit both apps
+from the menu bar or tray, and reopen the previous matching pair.

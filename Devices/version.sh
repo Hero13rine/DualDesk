@@ -22,9 +22,14 @@ devices_identity() {
     is_devices_version "$prefix" && is_devices_build "$buildNumber" || return 1
     case "$channel" in
         Dev)
-            [[ "$version" == "$prefix-dev.$buildNumber" ]] || return 1
             checkpoint="Build-$buildNumber"
-            displayVersion="开发版 · Build $buildNumber" ;;
+            if [[ -n "${alphaNumber:-}" ]]; then
+                [[ "$alphaNumber" =~ '^[1-9][0-9]*$' && "$version" == "$prefix-alpha.$alphaNumber" ]] || return 1
+                displayVersion="$version"
+            else
+                [[ "$version" == "$prefix-dev.$buildNumber" ]] || return 1
+                displayVersion="开发版 · Build $buildNumber"
+            fi ;;
         Release)
             [[ "$version" == "$prefix" ]] || return 1
             checkpoint="$version"
@@ -39,6 +44,7 @@ load_devices_version() {
     version=$(dotnet msbuild "$project" -nologo -getProperty:Version) || return 1
     buildNumber=$(dotnet msbuild "$project" -nologo -getProperty:DualDeskBuild) || return 1
     channel=$(dotnet msbuild "$project" -nologo -getProperty:DualDeskChannel) || return 1
+    alphaNumber=$(dotnet msbuild "$project" -nologo -getProperty:DualDeskAlpha) || return 1
     if ! devices_identity; then
         print -u2 "Invalid Devices version: $channel $version (build $buildNumber)"
         return 1

@@ -46,7 +46,7 @@ static class Program
         try
         {
             using var link = new Link(Path.Combine(Environment.GetFolderPath(
-                Environment.SpecialFolder.LocalApplicationData), "DualDeskDevices"), capture:screen=>new PictureSource(screen), receiver:new InputSink(RemoteInput.Send) { Desktop = RemoteInput.Desktop, Focused=RemoteInput.Focused });
+                Environment.SpecialFolder.LocalApplicationData), "DualDeskDevices"), initialSuspension:[DesktopSession.Desktop], macPicture:true,samePicture:true, capture:screen=>new PictureSource(screen), receiver:new InputSink(RemoteInput.Send) { Desktop = RemoteInput.Desktop, Focused=RemoteInput.Focused });
             using var hardware=new FixedDisplay.Controller(link,app.Dispatcher);
             ScreenService.Refresh(link);
             Microsoft.Win32.SystemEvents.DisplaySettingsChanged+=(_,_)=>app.Dispatcher.InvokeAsync(()=>{
@@ -58,8 +58,9 @@ static class Program
             };
             long escapeStart = 0;
             using var escape = new System.Threading.Timer(_ => {
+                if (!RemoteInput.Escape) { escapeStart = 0; return; }
                 var current = link.View();
-                if (!current.InputWanted || current.Shared && !current.Across || !RemoteInput.Escape) { escapeStart = 0; return; }
+                if (!current.InputWanted || current.Shared && !current.Across) { escapeStart = 0; return; }
                 if (escapeStart == 0) escapeStart = Environment.TickCount64;
                 if (Environment.TickCount64 - escapeStart >= 650) link.Run(new("endInput","",current.InputSession));
             });
@@ -72,6 +73,10 @@ static class Program
             using var bridge = new ClipboardBridge(link,app.Dispatcher);
             using var parking = new CursorParking();
             using var edgeSender = new MacEdge(link);
+            var viewer=new PictureViewer(link,app.Dispatcher);
+            using var fileDrag=new DesktopFileDrag(link);
+            edgeSender.CheckFilePress=fileDrag.CheckPress;
+            edgeSender.InPicture=()=>viewer.Controlling || fileDrag.Occupied;
             var window = new Dashboard(link);
             void Restore() { window.Show(); window.WindowState = WindowState.Normal; window.Activate(); }
             tray.MouseClick += (_,e) => { if(e.Button==Forms.MouseButtons.Left) Restore(); };
@@ -92,11 +97,11 @@ static class Program
                 if (s.InputRequest != "" && pendingRequest != s.InputRequest && !window.IsActive)
                     tray.ShowBalloonTip(5000,"DualDesk","收到键鼠请求，打开设备中心查看并决定是否允许。",Forms.ToolTipIcon.Info);
                 pendingRequest = s.InputRequest;
-                if (s.Picture is {Live:false} ask && pendingPicture!=ask.Token && !window.IsActive)
+                if (s.Picture is {Live:false,Sending:true} ask && pendingPicture!=ask.Token && !window.IsActive)
                     tray.ShowBalloonTip(5000,"DualDesk","收到画中画请求，请在设备中心核对屏幕。",Forms.ToolTipIcon.Info);
                 pendingPicture=s.Picture?.Token ?? "";
                 if(s.TransferFile is {Phase:"wait"} file && file.Token!=pendingFile && !window.IsActive)
-                    tray.ShowBalloonTip(5000,"DualDesk","收到文件请求，请在设备中心确认。",Forms.ToolTipIcon.Info);
+                    tray.ShowBalloonTip(5000,"DualDesk","收到文件，请在设备中心选择保存位置。",Forms.ToolTipIcon.Info);
                 pendingFile=s.TransferFile?.Token ?? "";
                 if(s.Hardware is {Phase:"offer"} offer && pendingDisplay!=offer.Token){
                     pendingDisplay=offer.Token;
@@ -104,11 +109,16 @@ static class Program
                 }
                 hardware.Update(s);
                 parking.Update(s);
+                viewer.Update(s);
                 edgeSender.Update(s);
+                fileDrag.Update(s);
                 var tip = s.Online == "" ? "DualDesk · 未连接 · 暂无共享" : "DualDesk · 已连接 · " + Dashboard.Sharing(s);
-                tray.Text=tip.Length>127 ? tip[..126]+"…":tip;
+                if(tip.Length>127)tip=tip[..126]+"…";
+                if(tray.Text!=tip)tray.Text=tip;
                 window.Render(s);
             });
+            // Install the adapters before a verified desktop can resume the first connection.
+            using var desktop=new DesktopSession(link);
             app.Run(window);
         }
         catch (Exception)
@@ -124,9 +134,18 @@ sealed partial class Dashboard : Window
     readonly DesktopPanel board;
     int flash;
     bool settingsOpen;
+    string section="通用";
+    internal void SettingsPage(string title,Snapshot current)
+    {
+        section=title;
+        settingsOpen=true;
+        detail.ScrollToTop();
+        signature="";
+        Render(current);
+    }
     string editingPeer="";
     readonly StackPanel sidebar = new() { Margin = new Thickness(16,28,16,16) };
-    readonly StackPanel page = new() { Margin = new Thickness(32,28,32,32) };
+    readonly StackPanel page = new();
     readonly TextBlock status = Label("");
     readonly TextBlock timer = Label("");
     readonly TextBox address = new() { MinWidth = 210, MaxLength = 15 };
@@ -149,7 +168,7 @@ sealed partial class Dashboard : Window
         };
         DockPanel.SetDock(rail,Dock.Left);
         root.Children.Add(rail);
-        detail.Content = page;
+        detail.Content = new StackPanel { Margin = new Thickness(32,28,32,32), Children={page,sceneSlot} };
         root.Children.Add(detail);
         Content = root;
         PreviewKeyDown+=(_,e)=>{
@@ -195,9 +214,18 @@ sealed partial class Dashboard : Window
         }
         return row;
     }
+    internal void Desktop(Snapshot state)
+    {
+        settingsOpen=false;
+        signature="";
+        detail.ScrollToTop();
+        Render(state);
+    }
+
     void Select(string value,bool settings=false)
     {
         settingsOpen=settings;
+        section="通用";
         detail.ScrollToTop();
         selection = value;
         signature = "";
@@ -220,7 +248,8 @@ sealed partial class Dashboard : Window
     public static string Sharing(Snapshot s) {
         var items = new System.Collections.Generic.List<string>();
         if (s.TransferFile!=null) items.Add("文件传输");
-        if (s.Picture!=null) items.Add(s.Picture.Live ? "正在共享屏幕" : "画中画待确认");
+        if(s.FileClipboard is { } files && (files.Copy || files.Paste))items.Add(ClipboardFilesStatus(files));
+        if (s.Picture!=null) items.Add(!s.Picture.Sending ? (s.Picture.Live ? "正在查看屏幕":"等待共享屏幕") : s.Picture.Live ? "正在共享屏幕" : "画中画待确认");
         if (s.Wanted.Length > 0) items.Add(ClipboardStatus(s));
         if (s.Shared) items.Add(s.OnMac ? "正在使用本机键鼠" : s.Across ? "正在使用 "+s.DeviceTitle()+" 的键鼠" : "键鼠共享就绪");
         else if (s.ReverseRequest!="") items.Add(s.ReverseToken=="" ? "等待 Mac 允许" : s.MacEdge ? (s.OnMac ? "正在控制 Mac · Esc 停止" : "跨屏到 Mac 已就绪") : "Mac 控制区已就绪");
@@ -256,22 +285,30 @@ sealed partial class Dashboard : Window
         status.Visibility=s.Online=="" || !s.Modern ||
             new[]{"失败","异常","超时","拒绝","无法","不兼容"}.Any(s.Status.Contains) ? Visibility.Visible : Visibility.Collapsed;
         timer.Text = "剩余 " + s.Remaining + " 秒";
-        if (previous != s.Online && s.Online != "") selection = s.Online;
+        if (previous != s.Online && s.Online != "") {selection=s.Online; section="通用";}
         if (signature=="" && previous=="" && selection=="" && !IsLoaded) selection=s.Selected;
-        if (s.Hardware?.Phase=="offer" || s.InputRequest != "" && lastRequest != s.InputRequest || s.Picture is {Live:false} ask && ask.Token!=lastPicture)
+        if (s.Hardware?.Phase=="offer" || s.InputRequest != "" && lastRequest != s.InputRequest || s.Picture is {Live:false,Sending:true} ask && ask.Token!=lastPicture)
         {
             selection = s.Online;
+            settingsOpen=false;
             detail.ScrollToTop();
         }
         lastRequest = s.InputRequest;
         lastPicture=s.Picture?.Token ?? "";
         previous = s.Online;
         // Keep the text field and keyboard focus stable across discovery ticks.
-        var next = System.Text.Json.JsonSerializer.Serialize(s with { Remaining = Math.Min(1,s.Remaining), Status = "" });
+        // Only gesture identity affects buttons. Keep the controls stable as
+        // point and acknowledgment state change at native pointer rates.
+        static DragView? Stable(DragView? v)=>v==null?null:
+            v with {Point=new("",0,0),Step=0,Released=false,Ready=false,Confirmed=false};
+        var drag=s.FileDrag;
+        var next = System.Text.Json.JsonSerializer.Serialize(s with { Remaining = Math.Min(1,s.Remaining), Status = "",
+            FileDrag=drag==null?null:drag with {Incoming=Stable(drag.Incoming),Outgoing=Stable(drag.Outgoing)} });
         if (signature == next) return;
         signature = next;
         sidebar.Children.Clear();
         page.Children.Clear();
+        UpdateScene(s);
         void Add(UIElement item) => page.Children.Add(item);
         void Nav(string title, Action action, bool accent = false)
         {
@@ -332,14 +369,8 @@ sealed partial class Dashboard : Window
                 Add(Label(s.Code,36));
                 if (s.Confirmed) Add(Label("已确认，等待另一台电脑确认"));
                 else {
-                    var edge=new CheckBox {Content="键鼠共享"};
-                    var text=new CheckBox { Content="持续双向同步新复制的文本" };
-                    Add(edge);
-                    Add(Label("两台电脑都能发起跨屏控制，选择会保存在本机。",12));
-                    Add(text);
-                    Add(ActionButton("两端一致，确认配对", () => link.Run(new(edge.IsChecked==true?"trustBoth":"yes","",s.Ticket,
-                        text.IsChecked==true ? [1]:null)),true));
-                    Add(Label("两端勾选相同项目即可长期使用，也可以只配对。"));
+                    Add(Label("仅连接你自己的可信电脑。配对后，双方可查看所有屏幕、控制键鼠、共享剪贴板、传输文件和交接显示器，无需逐项确认。功能按需使用，可在设置中关闭或解除配对。"));
+                    Add(ActionButton("核对码一致，配对并信任全部功能",()=>link.Run(new("pairAll","",s.Ticket)),true));
                 }
             }
             else
@@ -355,9 +386,31 @@ sealed partial class Dashboard : Window
             return;
         }
         var peer = selection=="" ? online : s.Peers.FirstOrDefault(p => p.Id == selection);
+        if(s.Hardware is {} active && (active.Phase!="idle" || s.Switching)) Add(HardwarePanel(s,active));
+        else if(!settingsOpen && s.Hardware is {Note.Length:>0} idle) Add(Label(idle.Note));
+        if(s.Handoff is {Phase.Length:>0}) Add(DisplayPanel(s));
         if(settingsOpen)
         {
-            Add(Row(Label("设置    ",26),ActionButton("返回桌面",()=>Select(selection))));
+            if(online!=null && s.TransferFile!=null) Add(FilesPanel(s,online));
+            if(s.Picture is {} live)
+                Add(Row(Label(live.Sending ? "屏幕共享中  ":"画中画  "),ActionButton("停止",()=>link.Run(new("closePicture",live.Token,s.Online)))));
+            Add(Row(Label("设置    ",26),ActionButton("返回桌面",()=>Desktop(link.View()))));
+            if(peer!=null && peer.Id==s.Online && s.Modern){
+                var tabs=new WrapPanel();
+                foreach(string title in new[]{"通用","文件","屏幕","场景"})
+                    tabs.Children.Add(ActionButton(title,()=>SettingsPage(title,link.View()),title==section));
+                Add(tabs);
+                switch(section){
+                    case "文件":
+                        if(s.CanFiles)Add(FileSettings(s));
+                        else Add(Label("当前连接不支持文件传输。"));
+                        return;
+                    case "屏幕":
+                        ScreenSettings(s,peer);
+                        return;
+                    case "场景": return; // sceneSlot follows the page and retains edits through progress updates.
+                }
+            }
             var general=new StackPanel();
             general.Children.Add(Label("通用",18));
             general.Children.Add(ScreenService.Login());
@@ -383,14 +436,13 @@ sealed partial class Dashboard : Window
             });
 
             Add(Label("仅在添加设备时公开本机名称，限时 90 秒。"));
-            Add(Label("配对时可选择长期启用的项目，断开后可添加另一台设备。"));
+            Add(Label("核对一次配对码，按需开启共享。"));
             Add(Label("选择设备即可管理键鼠和剪贴板。"));
 
             return;
         }
         string id = peer.Id;
-        if(s.Online==id && s.Hardware is {} hw) Add(HardwarePanel(s,hw));
-        if (s.Online==id && s.Picture is {} picture)
+        if (s.Online==id && s.Picture is {Sending:true} picture)
         {
             var m=picture.Screen;
             int number=Array.IndexOf(s.Monitors,m)+1;
@@ -400,10 +452,19 @@ sealed partial class Dashboard : Window
             Add(picture.Live ? stop : Row(ActionButton("允许共享此屏幕并记住",()=>link.Run(new("showScreen",picture.Token,id)),true),
                 stop,ActionButton("显示屏幕编号",()=>ScreenService.Identify(s.Monitors))));
         }
+        if(s.Online==id && s.Picture is {Sending:false} view) {
+            int number=Array.IndexOf(s.Board!.Source,view.Screen)+1;
+            Add(Label((view.Live ? "正在查看":"等待共享")+" · 屏幕 "+number,18));
+            Add(ActionButton(view.Live ? "停止画中画":"取消查看",()=>link.Run(new("closePicture",view.Token,id))));
+        } else if(s.Online==id && s.Picture==null) {
+            var actions=new WrapPanel();
+            foreach(var choice in s.ScreenMenu ?? [])
+                if(choice.Kind is "watch" or "dual" or "wide" or "takeDisplay")
+                    actions.Children.Add(ActionButton(choice.Title,()=>link.Run(new("screenShortcut",choice.Key,id))));
+            Add(actions);
+        }
         if(s.Online==id && s.Modern) Add(SharingPanel(s,peer));
         if(s.Online==id && s.CanFiles) Add(FilesPanel(s,peer));
-        if(s.Online==id && s.Handoff!=null && s.Hardware?.Phase is null or "idle") Add(DisplayPanel(s));
-        if(s.Online==id && s.Modern) Add(ScenePanel(s));
         if (s.Online != id)
             Add(Row(Label(peer.Name+"   ",18),ActionButton("连接", () => link.Run(new("connect","",id)),true)));
         if (s.Online == id && s.Clipboard && !s.Modern)
@@ -459,12 +520,10 @@ sealed partial class Dashboard : Window
         BorderThickness=new Thickness(1),CornerRadius=new CornerRadius(14)
     };
 
-    void DeviceOptions(Snapshot s, PeerView peer)
+    void ScreenSettings(Snapshot s,PeerView peer)
     {
         string id=peer.Id;
-        if(editingPeer!=id) { alias.Text=peer.Alias; address.Clear(); editingPeer=id; }
         var group=new StackPanel();
-        group.Children.Add(Label(peer.Alias=="" ? peer.Name : peer.Alias,18));
         void Add(UIElement item)=>group.Children.Add(item);
         page.Children.Add(Section(group));
         if(s.Online==id && s.Board is {} map)
@@ -484,6 +543,30 @@ sealed partial class Dashboard : Window
             }
             else Add(Label("两台电脑都升级后可选择跨屏方式。",13));
             Add(new Separator {Margin=new Thickness(0,8,0,8)});
+        }
+        Add(new PictureChoice(s.ViewOnly,s.PictureWarning,enabled=>{
+            link.Run(new("viewOnly",enabled ? "on":"off"));
+            var state=link.View();
+            return (state.ViewOnly,state.PictureWarning);
+        }));
+        if(s.Hardware is {Phase:"idle"} hw && !s.Switching)Add(HardwarePanel(s,hw));
+        if(s.Handoff is {Phase:""} && s.Hardware?.Phase is null or "idle") Add(DisplayPanel(s));
+    }
+
+    void DeviceOptions(Snapshot s, PeerView peer)
+    {
+        string id=peer.Id;
+        if(editingPeer!=id) { alias.Text=peer.Alias; address.Clear(); editingPeer=id; }
+        var group=new StackPanel();
+        group.Children.Add(Label(peer.Alias=="" ? peer.Name : peer.Alias,18));
+        void Add(UIElement item)=>group.Children.Add(item);
+        page.Children.Add(Section(group));
+        if(s.Online==id && s.Modern){
+            if(peer.FullyTrusted)Add(Label("已信任全部功能"));
+            else {
+                Add(Label("仅用于自己的电脑。信任后可直接查看所有屏幕、控制键鼠、共享剪贴板、传文件和交接显示器，保留现有开关。"));
+                Add(ActionButton("信任全部功能",()=>link.Run(new("trustDevice","",id))));
+            }
         }
         var options = new StackPanel();
         options.Children.Add(Label(peer.Name+"  ·  "+id[..12]));
@@ -509,7 +592,7 @@ sealed partial class Dashboard : Window
                 advanced.Children.Add(ActionButton((on?"停止":"开启")+direction,()=>link.Run(new(on?"pause":"rememberDirection",direction,id))));
             }
         Add(new Expander { Header = "共享权限与控制区", Content = advanced });
-        advanced.Children.Add(Label("发送至该设备或接收它的数据。勾选后还需开始共享。打开控制区会同时允许本机发送键鼠输入。取消勾选即撤权。取消接收键鼠会清除控制区许可。取消接收文件会清除目录，取消接收显示交接或发送屏幕画面会清除相应记忆。"));
+        advanced.Children.Add(Label("取消勾选会停止对应方向并清除相关许可。关闭接收文件还会清除接收目录设置。"));
         foreach (var feature in s.Features.Where(f=>f is "键鼠输入" or "文本" or "图片" or "屏幕画面" or "文件" or "显示交接"))
         {
             var title = Label(feature);
@@ -517,7 +600,6 @@ sealed partial class Dashboard : Window
             var row = Row(title);
             foreach (var direction in new[] {"发送","接收"})
             {
-                if (feature=="屏幕画面" && direction!="发送") continue;
                 var grant = direction + feature;
                 var check = new CheckBox { Content = direction, IsChecked = peer.Grants.Contains(grant), Width = 115 };
                 check.Click += (_,_) => link.Run(new(check.IsChecked == true ? "allow" : "deny",grant,id));

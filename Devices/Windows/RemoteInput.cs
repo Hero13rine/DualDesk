@@ -1,9 +1,23 @@
+using System.Drawing;
 using System.Runtime.InteropServices;
+using System.Threading;
 
 namespace Devices;
 
+// A displacement is local only if no peer move separates the two samples.
+// Read the revision before GetCursorPos and validate it after checking ownership.
+readonly record struct PointerSample(Point Position, int Revision)
+{
+    public bool EnterFrom(PointerSample previous, int latest, SeamTravel travel) =>
+        previous.Revision == Revision && Revision == latest &&
+        travel.Enter(Position.X,Position.Y,Position.X-previous.Position.X,Position.Y-previous.Position.Y,false);
+}
+
 static class RemoteInput
 {
+    static int moveRevision;
+    public static int MoveRevision => Volatile.Read(ref moveRevision);
+
     public static bool Returned(string previous, Snapshot state) =>
         !state.Across && state.Edge != "" && previous != "" && previous == state.InputSession;
 
@@ -83,6 +97,8 @@ static class RemoteInput
                 break;
             default: return false;
         }
-        return SendInput(1,ref item,Marshal.SizeOf<Input>()) == 1;
+        if (SendInput(1,ref item,Marshal.SizeOf<Input>()) != 1) return false;
+        if (s.Kind == "move") Interlocked.Increment(ref moveRevision);
+        return true;
     }
 }

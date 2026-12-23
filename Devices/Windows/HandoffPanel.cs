@@ -23,6 +23,9 @@ sealed partial class Dashboard
             panel.Children.Add(Label(h.Mode=="wide" ? "临时扩展并共享右侧扩展屏画面，不授予键鼠控制。":"将按已验证布局启用横屏，Mac 将切换到 DP。"));
             panel.Children.Add(Row(ActionButton("允许并记住此模式",()=>Send("displayAccept"),true),
                 ActionButton("拒绝布局调整",()=>Send("displayStop"))));
+        } else if(h.Phase=="returning"){
+            panel.Children.Add(Label("正在切回 Mac · 等待 HDMI"));
+            panel.Children.Add(ActionButton("立即结束等待",()=>Send("displayRelease")));
         } else {
             panel.Children.Add(Label(mode+" · "+(h.Phase=="active" ? "已启用":h.Phase=="ask" ? "等待 Mac 确认":"正在核对布局")));
             panel.Children.Add(ActionButton(h.Phase=="active" ? "恢复原布局":"取消布局调整",()=>Send("displayStop")));
